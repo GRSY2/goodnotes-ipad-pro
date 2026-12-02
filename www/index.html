@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Goodnotes" />
+  <title>Goodnotes 6</title>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+
+  <!-- ==================== 1. KÜTÜPHANE EKRANI (#library-view) ==================== -->
+  <section id="library-view">
+    <!-- A. Sol Kenar Çubuğu -->
+    <aside class="lib-sidebar" id="lib-sidebar">
+      <div class="lib-sidebar-top">
+        <button class="hig-icon-btn" id="btn-sidebar-toggle" title="Kenar Çubuğunu Daralt / Genişlet">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+            <line x1="9" y1="4" x2="9" y2="20"/>
+          </svg>
+        </button>
+        <span class="lib-sidebar-heading">Goodnotes</span>
+      </div>
+
+      <nav class="lib-nav-list">
+        <!-- 1. Belgeler -->
+        <button class="nav-item active" data-nav="documents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5V7.5z"/>
+          </svg>
+          <span>Belgeler</span>
+        </button>
+
+        <!-- 2. Arama -->
+        <button class="nav-item" data-nav="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+          </svg>
+          <span>Arama</span>
+        </button>
+
+        <!-- 3. Paylaşılanlar -->
+        <button class="nav-item" data-nav="shared">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9" cy="8" r="3.5"/>
+            <path d="M3 19c0-3.1 2.7-5.5 6-5.5s6 2.4 6 5.5"/>
+            <circle cx="17" cy="9" r="2.5"/>
+            <path d="M16.5 13.8c2.4.3 4.5 2.1 4.5 4.7"/>
+          </svg>
+          <span>Paylaşılanlar</span>
+        </button>
+
+        <!-- 4. Favoriler -->
+        <button class="nav-item" data-nav="favorites">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 3 14.85 8.78 21.2 9.7 16.6 14.18 17.68 20.5 12 17.52 6.32 20.5 7.4 14.18 2.8 9.7 9.15 8.78 12 3"/>
+          </svg>
+          <span>Favoriler</span>
+        </button>
+
+        <!-- 5. Pazar Yeri -->
+        <button class="nav-item" data-nav="marketplace">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 8V6a6 6 0 0 1 12 0v2"/>
+            <rect x="4" y="8" width="16" height="13" rx="2.5"/>
+          </svg>
+          <span>Pazar Yeri</span>
+        </button>
+
+        <!-- Takvim & Çalışma Setleri Hızlı Erişim -->
+        <button class="nav-item" data-nav="calendar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/>
+            <line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/>
+            <line x1="8" y1="3" x2="8" y2="6"/>
+            <line x1="16" y1="3" x2="16" y2="6"/>
+          </svg>
+          <span>Takvim</span>
+        </button>
+
+        <button class="nav-item" data-nav="flashcards">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="6.5" width="15" height="11.5" rx="2"/>
+            <path d="M7 4h13a2 2 0 0 1 2 2v9.5"/>
+          </svg>
+          <span>Çalışma Kartları</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- B. Sağ Ana İçerik Alanı -->
+    <main class="lib-main">
+      <!-- Üst Navigasyon Çubuğu -->
+      <header class="lib-header">
+        <div class="lib-header-left">
+          <button class="hig-back-btn hidden" id="btn-folder-up" title="Üst Klasöre Dön">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 19 8 12 15 5"/>
+            </svg>
+          </button>
+          <h1 class="lib-current-title" id="lib-current-title">Belgeler</h1>
+        </div>
+
+        <div class="lib-header-right">
+          <!-- 1. Görünüm Değiştirici (Izgara / Liste) -->
+          <button class="hig-icon-btn" id="btn-view-mode" title="Görünüm Değiştir (Izgara / Liste)">
+            <svg id="icon-view-mode" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/>
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/>
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>
+            </svg>
+          </button>
+
+          <!-- 2. Çoklu Seçim (Onay İşareti) -->
+          <button class="hig-icon-btn" id="btn-multi-select" title="Seç">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5"/>
+              <polyline points="8.5 12.2 11 14.7 15.8 9.6"/>
+            </svg>
+          </button>
+
+          <!-- 3. Bildirimler (Çan) -->
+          <button class="hig-icon-btn" id="btn-notifications" title="Bildirimler">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+          </button>
+
+          <!-- 4. Ayarlar (Dişli Çarkı) -->
+          <button class="hig-icon-btn" id="btn-lib-settings" title="Ayarlar & Yedekleme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Alt Sıralama Çubuğu (Tarih / İsim / Tür) -->
+      <div class="lib-sort-bar" id="lib-sort-bar">
+        <div class="hig-segmented-control" id="sort-segmented">
+          <button class="seg-btn active" data-sort="date">Tarih</button>
+          <button class="seg-btn" data-sort="name">İsim</button>
+          <button class="seg-btn" data-sort="type">Tür</button>
+        </div>
+
+        <!-- Çoklu Seçim Aksiyon Çubuğu (Yalnızca seçim modunda görünür) -->
+        <div class="multi-select-actions hidden" id="multi-select-bar">
+          <span id="multi-select-count">0 seçildi</span>
+          <button class="hig-text-btn" id="btn-batch-fav">Favori</button>
+          <button class="hig-text-btn" id="btn-batch-dup">Çoğalt</button>
+          <button class="hig-text-btn danger" id="btn-batch-trash">Sil</button>
+          <button class="hig-text-btn primary" id="btn-batch-done">Bitti</button>
+        </div>
+      </div>
+
+      <!-- Arama Sekmesi Görünümü (Yalnızca Sol Menüden "Arama" seçildiğinde görünür) -->
+      <div class="lib-search-panel hidden" id="lib-search-panel">
+        <div class="hig-search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <input type="text" id="global-search-input" placeholder="Belgelerde, metinlerde ve el yazısı notlarda ara..." />
+          <button class="hig-clear-btn hidden" id="btn-clear-search">✕</button>
+        </div>
+      </div>
+
+      <!-- İçerik Izgarası / Listesi / Pazar Yeri -->
+      <div class="lib-grid-scroll" id="lib-content-scroll">
+        <div class="lib-grid" id="library-grid"></div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ==================== 2. BELGE DÜZENLEME EKRANI (#editor-view) ==================== -->
+  <section id="editor-view" class="hidden">
+    <!-- YAPIŞIK 3 KATMANLI ÜST BLOK (Okuma Modunda Tamamen Gizlenir) -->
+    <div class="editor-chrome" id="editor-chrome">
+
+      <!-- KATMAN 1: Üst Navigasyon Çubuğu (~44pt) -->
+      <header class="gn-layer-nav">
+        <!-- Sol Bölge: Geri, Küçük Resimler, Arama, Yer İmi, Paylaş -->
+        <div class="nav-zone nav-zone-left">
+          <button class="hig-icon-btn" id="btn-back-library" title="Kütüphaneye Dön">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 19 8 12 15 5"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-page-grid" title="Küçük Resimler, Yer İmleri ve İçindekiler">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.2"/>
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.2"/>
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.2"/>
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.2"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-doc-search" title="Belge İçi Arama">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"/>
+              <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-nav-bookmark" title="Aktif Sayfayı Yer İmlerine Ekle / Çıkar">
+            <svg id="icon-nav-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.5L5 21V4.5a1 1 0 0 1 1-1z"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-export-menu" title="Paylaş ve Dışa Aktar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>
+              <polyline points="16 6 12 2 8 6"/>
+              <line x1="12" y1="2" x2="12" y2="15"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Orta Bölge: Sadece Belge Başlığı + v oku -->
+        <div class="nav-zone nav-zone-center">
+          <button class="doc-title-trigger" id="btn-doc-title-info">
+            <span id="editor-doc-title">Defter</span>
+            <svg class="chevron-down" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 6 8 10 12 6"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Sağ Bölge: Ses Kaydı, Yan Yana (Split View), Okuma Modu, Sayfa Ekle, Daha Fazla -->
+        <div class="nav-zone nav-zone-right">
+          <button class="hig-icon-btn" id="btn-audio-rec" aria-label="Ses Kaydı" title="Ses Kaydı ve Transkript">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+              <path d="M19 10v1a7 7 0 0 1-14 0v-1"/>
+              <line x1="12" y1="18" x2="12" y2="21.5"/>
+              <line x1="8.5" y1="21.5" x2="15.5" y2="21.5"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-split-view" aria-label="Yan Yana Görünüm" title="Yan Yana İki Belge / Sayfa Aç (Split View)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <line x1="12" y1="4" x2="12" y2="20"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-readonly-toggle" title="Okuma / Odak Modu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+              <line x1="3" y1="3" x2="21" y2="21"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-add-page" title="Sayfa Ekle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8L14 3z"/>
+              <polyline points="14 3 14 8 19 8"/>
+              <line x1="12" y1="11.5" x2="12" y2="17.5"/>
+              <line x1="9" y1="14.5" x2="15" y2="14.5"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-more-page-menu" title="Daha Fazla">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5"/>
+              <circle cx="8.5" cy="12" r="0.8" fill="currentColor"/>
+              <circle cx="12" cy="12" r="0.8" fill="currentColor"/>
+              <circle cx="15.5" cy="12" r="0.8" fill="currentColor"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- KATMAN 2: Sekme Çubuğu (~32pt) -->
+      <div class="gn-layer-tabs" id="tabs-bar"></div>
+
+      <!-- KATMAN 3: Tam Genişlikte Ana Araç Çubuğu (~48pt, 3 Mantıksal Grup) -->
+      <div class="gn-layer-toolbar" id="gn6-toolbar">
+        <!-- 1. Sol Grup: Geçmiş Kontrolleri (Undo / Redo) -->
+        <div class="tb-group tb-group-left">
+          <button class="tb-icon-btn" id="btn-undo" title="Geri Al (2 Parmak Dokunuş)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 14 4 9 9 4"/>
+              <path d="M20 20v-5a6 6 0 0 0-6-6H4"/>
+            </svg>
+          </button>
+          <button class="tb-icon-btn" id="btn-redo" title="Yinele (3 Parmak Dokunuş)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 14 20 9 15 4"/>
+              <path d="M4 20v-5a6 6 0 0 1 6-6h10"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- 2. Orta Grup: 11 Çizim ve Ekleme Aracı (Birebir Sırada) -->
+        <div class="tb-group tb-group-center">
+          <!-- 1. Yakınlaştırma Penceresi (Zoom Window) -->
+          <button class="tb-tool-btn" id="btn-zoom-window" title="Yakınlaştırma Penceresi">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="14" height="11" rx="2"/>
+              <circle cx="15.5" cy="15.5" r="4"/>
+              <line x1="18.5" y1="18.5" x2="21" y2="21"/>
+              <line x1="15.5" y1="13.8" x2="15.5" y2="17.2"/>
+              <line x1="13.8" y1="15.5" x2="17.2" y2="15.5"/>
+            </svg>
+          </button>
+
+          <!-- 2. Kalem (Pen) -->
+          <button class="tb-tool-btn active" data-tool="pen" title="Kalem (Ayarlar için tekrar dokunun)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19l7-7 3 3-7 7-3-3z"/>
+              <path d="M18 13l-1.5-7.5L3 2l3.5 13.5L14 17l4-4z"/>
+              <line x1="3" y1="2" x2="9.5" y2="8.5"/>
+              <circle cx="11" cy="10" r="1.5"/>
+            </svg>
+          </button>
+
+          <!-- 3. Silgi (Eraser) -->
+          <button class="tb-tool-btn" data-tool="eraser" title="Silgi (Ayarlar için tekrar dokunun)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 20H8.5l-5-5a2.1 2.1 0 0 1 0-3l9.6-9.6a2.1 2.1 0 0 1 3 0l5 5a2.1 2.1 0 0 1 0 3L12.5 19"/>
+              <line x1="7.5" y1="11.5" x2="14.5" y2="18.5"/>
+            </svg>
+          </button>
+
+          <!-- 4. Fosforlu Kalem (Highlighter) -->
+          <button class="tb-tool-btn" data-tool="highlighter" title="Fosforlu Kalem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 11l-5.5 5.5V20h4.5l4.5-4.5"/>
+              <path d="M14.5 3.5l6 6-7.5 7.5-6-6 7.5-7.5z"/>
+            </svg>
+          </button>
+
+          <!-- 5. Şekil Aracı (Shapes) -->
+          <button class="tb-tool-btn" data-tool="shape" title="Şekil Aracı">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="9.5" height="9.5" rx="1.2"/>
+              <circle cx="15.5" cy="15.5" r="5"/>
+            </svg>
+          </button>
+
+          <!-- 6. Kement Aracı (Lasso) -->
+          <button class="tb-tool-btn" data-tool="lasso" title="Kement Aracı">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 2.2">
+              <ellipse cx="12" cy="11" rx="8.5" ry="6.5"/>
+              <path d="M7.5 16.8c-1.8 1.8.2 3.8 3 2.8" stroke-dasharray="none"/>
+            </svg>
+          </button>
+
+          <!-- 7. Bant Aracı (Tape — Çalışma/Ezber Bandı) -->
+          <button class="tb-tool-btn" data-tool="tape" title="Bant Aracı (Üstünü kapat, dokununca aç/gizle)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="7.5" width="18" height="9" rx="1.8"/>
+              <line x1="8" y1="7.5" x2="6" y2="16.5"/>
+              <line x1="13" y1="7.5" x2="11" y2="16.5"/>
+              <line x1="18" y1="7.5" x2="16" y2="16.5"/>
+            </svg>
+          </button>
+
+          <!-- 8. Öğeler (Elements / Stickers) -->
+          <button class="tb-tool-btn" id="btn-elements-tool" title="Öğeler ve Çıkartmalar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 3 14.8 8.7 21 9.6 16.5 14 17.6 20.2 12 17.3 6.4 20.2 7.5 14 3 9.6 9.2 8.7 12 3"/>
+            </svg>
+          </button>
+
+          <!-- 9. Görüntü (Image) -->
+          <button class="tb-tool-btn" id="btn-insert-image" title="Görüntü Ekle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="2"/>
+              <circle cx="8.5" cy="9.5" r="1.5"/>
+              <polyline points="20.5 15.5 15.5 11 6.5 19.5"/>
+            </svg>
+          </button>
+
+          <!-- 10. Metin Kutusu (Text Box) -->
+          <button class="tb-tool-btn" data-tool="text" title="Metin Kutusu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="17" height="17" rx="2"/>
+              <polyline points="8 8.5 8 7.5 16 7.5 16 8.5"/>
+              <line x1="12" y1="7.5" x2="12" y2="16.5"/>
+              <line x1="10" y1="16.5" x2="14" y2="16.5"/>
+            </svg>
+          </button>
+
+          <!-- 11. Lazer İşaretçi (Laser Pointer) -->
+          <button class="tb-tool-btn" data-tool="laser" title="Lazer İşaretçi">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="2.8"/>
+              <line x1="12" y1="3" x2="12" y2="6"/>
+              <line x1="12" y1="18" x2="12" y2="21"/>
+              <line x1="3" y1="12" x2="6" y2="12"/>
+              <line x1="18" y1="12" x2="21" y2="12"/>
+              <line x1="5.6" y1="5.6" x2="7.8" y2="7.8"/>
+              <line x1="16.2" y1="16.2" x2="18.4" y2="18.4"/>
+            </svg>
+          </button>
+
+          <!-- Cetvel (Ruler) -->
+          <button class="tb-tool-btn" id="btn-ruler-toggle" title="Cetvel (Taşınabilir ve Döndürülebilir Milimetrik Cetvel)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.2 6.8l-4-4a1.5 1.5 0 0 0-2.1 0L2.8 15.1a1.5 1.5 0 0 0 0 2.1l4 4a1.5 1.5 0 0 0 2.1 0L21.2 8.9a1.5 1.5 0 0 0 0-2.1z"/>
+              <line x1="14.5" y1="5.5" x2="16.5" y2="7.5"/>
+              <line x1="11.5" y1="8.5" x2="13" y2="10"/>
+              <line x1="8.5" y1="11.5" x2="10.5" y2="13.5"/>
+              <line x1="5.5" y1="14.5" x2="7" y2="16"/>
+            </svg>
+          </button>
+
+          <!-- Katmanlar (Layers) -->
+          <button class="tb-tool-btn" id="btn-layers-popover" title="Katmanlar (Ekle, Gizle, Kilitle, Sırala)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2.5 2 7.5 12 12.5 22 7.5 12 2.5"/>
+              <polyline points="2 12.5 12 17.5 22 12.5"/>
+              <polyline points="2 17.5 12 22.5 22 17.5"/>
+            </svg>
+          </button>
+
+          <!-- Yapay Zeka, Matematik Çözücü & 2B Grafik (AI Assistant) -->
+          <button class="tb-tool-btn" id="btn-ai-assistant" title="Yapay Zeka, Matematik Çözücü, 2B Grafik ve Zihin Haritası">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
+              <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- 3. Sağ Grup: Dinamik Bağlamsal Özellikler -->
+        <div class="tb-group tb-group-right" id="tb-contextual-right"></div>
+      </div>
+
+      <!-- Ses Kaydı / Oynatma Çubuğu -->
+      <div id="audio-status-bar" class="audio-bar hidden"></div>
+    </div>
+
+    <!-- Okuma / Odak Modundan Çıkış Yüzen Butonu (Yalnızca Okuma Modunda görünür) -->
+    <button id="btn-exit-focus-mode" class="floating-exit-focus hidden" title="Düzenleme Moduna Dön">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+      </svg>
+      <span>Düzenle</span>
+    </button>
+
+    <!-- KATMAN 4: Ana Tuval + Split View Çalışma Alanı -->
+    <div class="workspace-split-shell" id="workspace-split-shell">
+      <div class="canvas-viewport" id="canvas-viewport">
+        <!-- Yalnızca kaydırma sırasında görünen yarı saydam koyu Sayfa X / Y hapı -->
+        <div id="scroll-page-pill" class="scroll-page-pill">Sayfa 1 / 1</div>
+
+        <!-- Kelime Tamamlama & Yazım Denetimi Öneri Çubuğu -->
+        <div id="word-autocomplete-bar" class="word-autocomplete-bar hidden"></div>
+
+        <!-- Blok Tabanlı Metin Belgesi Yüzeyi (Yalnızca Metin Belgesi Türünde Açılır) -->
+        <div id="text-doc-surface" class="text-doc-surface hidden"></div>
+
+        <!-- Yukarıdan Aşağıya / Yatay / Çift Sayfa Yığını -->
+        <div class="pages-stack" id="pages-stack"></div>
+
+        <!-- Aşağı Çekerek Yeni Sayfa Oluşturma Alanı -->
+        <div class="pull-new-page-zone" id="pull-new-page-zone">
+          <div id="pull-new-page-label">↓ Yeni sayfa oluşturmak için çekmeye devam edin</div>
+          <div class="pull-progress-track">
+            <div class="pull-progress-fill" id="pull-progress-fill"></div>
+          </div>
+        </div>
+
+        <!-- Sanal Milimetrik & Döndürülebilir Cetvel -->
+        <div id="virtual-ruler" class="virtual-ruler hidden">
+          <canvas id="ruler-ticks-canvas" width="1040" height="108"></canvas>
+          <div class="ruler-angle-badge" id="ruler-angle-badge">0°</div>
+          <div class="ruler-rotate-knob" id="ruler-rotate-knob" title="Döndürmek için sürükleyin">↻</div>
+        </div>
+
+        <!-- Yakınlaştırma Penceresi Hedef Kutusu (Aktif sayfaya bağlanır) -->
+        <div id="zoom-target-box" class="zoom-target-box hidden">
+          <div class="zoom-target-handle"></div>
+        </div>
+
+        <!-- Kement (Lasso) Kapsül Menü -->
+        <div id="lasso-action-pill" class="lasso-action-pill hidden">
+          <button data-lasso-act="cut">Kes</button>
+          <button data-lasso-act="copy">Kopyala</button>
+          <button data-lasso-act="delete">Sil</button>
+          <button data-lasso-act="resize">Boyutlandır / Döndür</button>
+          <button data-lasso-act="color">Renk Değiştir</button>
+          <button data-lasso-act="restyle">Stil Düzenle</button>
+          <button data-lasso-act="totext">Metne Dönüştür</button>
+          <button data-lasso-act="space">Aralık Aç</button>
+          <button data-lasso-act="screenshot">Ekran Görüntüsü Al</button>
+        </div>
+      </div>
+
+      <!-- Yan Yana İkinci Belge / Sayfa Paneli (Split View) -->
+      <aside id="split-secondary-pane" class="split-secondary-pane hidden">
+        <div class="split-pane-header">
+          <select id="split-doc-select" class="tb-mini-select"></select>
+          <select id="split-page-select" class="tb-mini-select"></select>
+          <button class="hig-icon-btn" id="btn-close-split" title="Yan Yana Görünümü Kapat">✕</button>
+        </div>
+        <div class="split-pane-body" id="split-pane-body"></div>
+      </aside>
+    </div>
+
+    <!-- Alt Yakınlaştırma Yazım Penceresi (Zoom Window Dock) -->
+    <div id="zoom-window-dock" class="zoom-window-dock hidden">
+      <div class="zoom-window-bar">
+        <span>Yakınlaştırma Penceresi</span>
+        <div class="zoom-nav-btns">
+          <button id="zoom-step-left">←</button>
+          <button id="zoom-step-right">→</button>
+          <button id="zoom-next-line">↵ Alt Satır</button>
+          <button id="zoom-close-btn" class="danger-text">Kapat</button>
+        </div>
+      </div>
+      <div class="zoom-canvas-container" id="zoom-canvas-container">
+        <canvas id="zoom-canvas"></canvas>
+        <div class="zoom-auto-advance-zone">OTOMATİK İLERLEME</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== OK UÇLU DİNAMİK POP-OVER PANELİ ==================== -->
+  <div id="tool-popover" class="popover-panel hidden">
+    <div class="popover-arrow" id="popover-arrow"></div>
+    <div id="popover-content"></div>
+  </div>
+
+  <!-- ==================== MODAL: YENİ DEFTER OLUŞTUR ==================== -->
+  <div id="new-notebook-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Yeni Defter</h2>
+        <button class="hig-icon-btn" data-close-modal="new-notebook-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-label">Başlık</label>
+        <input type="text" id="nb-title-input" class="form-input" placeholder="Defter Adı" value="Yeni Defter" />
+
+        <div style="margin-bottom:16px;">
+          <label class="form-label">Sayfa Yönü</label>
+          <div class="hig-segmented-control" id="nb-orientation-group" style="width:240px;">
+            <button class="seg-btn active" data-orientation="portrait">Dikey</button>
+            <button class="seg-btn" data-orientation="landscape">Yatay</button>
+          </div>
+        </div>
+
+        <label class="form-label">Kapak</label>
+        <div class="picker-scroll-row" id="cover-picker-row"></div>
+
+        <label class="form-label">Kağıt Şablonu (Tam Beyaz)</label>
+        <div class="picker-scroll-row" id="template-picker-row"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="hig-btn-secondary" data-close-modal="new-notebook-modal">Vazgeç</button>
+        <button class="hig-btn-primary" id="btn-create-notebook-confirm">Oluştur</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: KÜÇÜK RESİMLER, YER İMLERİ VE İÇİNDEKİLER ==================== -->
+  <div id="pages-overview-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="hig-segmented-control" style="width:340px;">
+          <button class="seg-btn active" data-pages-tab="thumbs">Küçük Resimler</button>
+          <button class="seg-btn" data-pages-tab="bookmarks">Yer İmleri</button>
+          <button class="seg-btn" data-pages-tab="outlines">İçindekiler</button>
+        </div>
+        <button class="hig-icon-btn" data-close-modal="pages-overview-modal">✕</button>
+      </div>
+      <div class="modal-body" id="pages-overview-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ÇALIŞMA KARTLARI (FLASHCARDS) ==================== -->
+  <div id="flashcards-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="fc-modal-title">Çalışma Kartları</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="hig-btn-secondary" id="btn-fc-shuffle" style="font-size:13px;padding:6px 12px;">Karıştır</button>
+          <button class="hig-btn-primary" id="btn-fc-add-card" style="font-size:13px;padding:6px 12px;">＋ Kart Ekle</button>
+          <button class="hig-icon-btn" data-close-modal="flashcards-modal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" id="fc-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Gizli Dosya Girişleri -->
+  <input type="file" id="hidden-pdf-input" accept=".pdf,application/pdf" class="hidden" />
+  <input type="file" id="hidden-img-input" accept="image/*,.gif" class="hidden" />
+  <input type="file" id="hidden-custom-tpl-input" accept="image/*" class="hidden" />
+  <input type="file" id="hidden-camera-input" accept="image/*" capture="environment" class="hidden" />
+  <input type="file" id="hidden-scan-input" accept="image/*,.pdf" capture="environment" class="hidden" />
+  <input type="file" id="hidden-backup-input" accept=".json,application/json" class="hidden" />
+
+  <!-- Bildirim Hapı -->
+  <div id="gn-toast" class="gn-toast hidden"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

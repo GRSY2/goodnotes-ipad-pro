@@ -1,0 +1,7 @@
+node_modules/
+ios/
+build/
+dist/
+www/vendor/
+.DS_Store
+Thumbs.db

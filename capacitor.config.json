@@ -1,0 +1,13 @@
+{
+  "appId": "com.mete.goodnotespro",
+  "appName": "GoodNotes Pro",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#F2F4F8",
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false,
+    "preferredContentMode": "mobile"
+  }
+}

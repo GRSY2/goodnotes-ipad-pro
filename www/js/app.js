@@ -1,0 +1,4670 @@
+// Goodnotes 6 (iPadOS) Full Application Controller — Apple HIG 4-Layer Architecture
+import { db } from './db.js';
+import {
+  NOTEBOOK_COVERS,
+  PAPER_TEMPLATES,
+  BUILTIN_STICKERS,
+  FOLDER_COLORS,
+  FOLDER_ICONS,
+  normalizeTemplateId,
+  getPageDimensions,
+  renderPaperTemplate
+} from './templates.js';
+import {
+  uid,
+  drawStroke,
+  drawShape,
+  drawTape,
+  hitTestTape,
+  recognizeShape,
+  detectScribbleGesture,
+  applyScribbleErase,
+  pointInPolygon,
+  getSelectionBounds,
+  splitStrokeByCircle,
+  hitTestShape,
+  smoothPoint,
+  snapPointToRuler
+} from './ink-engine.js';
+import {
+  importPdfFileToPages,
+  renderFullPageToCanvas,
+  exportNotebookToPdfBlob
+} from './pdf-service.js';
+import { AudioNoteRecorder, formatDuration } from './audio-recorder.js';
+import { installWorkspaceExtras } from './workspace-extras.js';
+
+const PALETTE_SWATCHES = [
+  '#000000', '#1E3A8A', '#007AFF', '#0EA5E9', '#0D9488', '#34C759',
+  '#FF3B30', '#FF9500', '#FFCC00', '#AF52DE', '#FF2D55', '#5856D6',
+  '#FACC15', '#4ADE80', '#38BDF8', '#F472B6', '#8E8E93', '#636366'
+];
+
+const TAPE_STYLES = [
+  { id: 'orange-stripes', color: '#FF9500', pattern: 'stripes', label: 'Turuncu Şerit' },
+  { id: 'blue-dots', color: '#007AFF', pattern: 'dots', label: 'Mavi Noktalı' },
+  { id: 'green-solid', color: '#34C759', pattern: 'solid', label: 'Yeşil Düz' },
+  { id: 'purple-grid', color: '#AF52DE', pattern: 'grid', label: 'Mor Izgara' }
+];
+
+const MARKETPLACE_PACKS = [
+  {
+    id: 'mp-anatomy',
+    title: 'Akademik Ders Etiketleri',
+    subtitle: 'Sınav, Özet ve Formül Çıkartmaları (4 Öğe)',
+    badge: 'Ücretsiz',
+    stickers: [
+      { emoji: '🧬', text: 'TANIM', bg: '#E0F2FE', border: '#0284C7', color: '#0369A1' },
+      { emoji: '⚡', text: 'KRİTİK', bg: '#FEF3C7', border: '#D97706', color: '#92400E' },
+      { emoji: '📌', text: 'EZBERLE', bg: '#FCE7F3', border: '#DB2777', color: '#9D174D' },
+      { emoji: '🎯', text: 'HEDEF', bg: '#DCFCE7', border: '#16A34A', color: '#166534' }
+    ]
+  },
+  {
+    id: 'mp-minimal',
+    title: 'Minimalist Planlama Rozetleri',
+    subtitle: 'Günlük & Haftalık Takip Etiketleri (4 Öğe)',
+    badge: 'Ücretsiz',
+    stickers: [
+      { emoji: '☀️', text: 'SABAH', bg: '#FEF9C3', border: '#CA8A04', color: '#854D0E' },
+      { emoji: '🌙', text: 'AKŞAM', bg: '#EDE9FE', border: '#7C3AED', color: '#5B21B6' },
+      { emoji: '📚', text: 'OKUMA', bg: '#DBEAFE', border: '#2563EB', color: '#1E40AF' },
+      { emoji: '🏆', text: 'BİTTİ', bg: '#D1FAE5', border: '#059669', color: '#065F46' }
+    ]
+  }
+];
+
+const PULL_THRESHOLD_PX = 115;
+
+class GoodNotesApp {
+  constructor() {
+    // 1. Library state
+    this.activeNav = 'documents'; // documents | search | shared | favorites | marketplace | trash
+    this.currentFolderId = null;
+    this.sortBy = 'date'; // date | name | type
+    this.sortAsc = false;
+    this.listViewMode = false;
+    this.multiSelectMode = false;
+    this.selectedDocIds = new Set();
+    this.searchQuery = '';
+
+    this.folders = [];
+    this.notebooks = [];
+    this.customElements = [];
+    this.installedPacks = new Set();
+
+    // New Notebook modal picker state
+    this.newNbCover = NOTEBOOK_COVERS[0].id;
+    this.newNbTemplate = 'squared';
+    this.newNbOrientation = 'portrait';
+
+    // 2. Editor Multi-Tab & Vertical Multi-Page state
+    this.openTabs = [];
+    this.activeNotebook = null;
+    this.currentPageIndex = 0;
+    this.pageViews = [];
+    this.zoomLevel = 1.0;
+    this.readOnly = false; // Full-screen Reading / Focus Mode
+
+    // 3. Tool & Stylus state
+    this.applePencilOnly = true; // iPad standard: pen/mouse draws, touch pans & pinches
+    this.activeTool = 'pen'; // pen | eraser | highlighter | shape | lasso | tape | text | laser
+    this.penType = 'fountain'; // fountain | ball | brush | pencil
+    this.scribbleToErase = true;
+    this.holdToShape = true;
+
+    this.eraserType = 'precision'; // precision | standard | stroke
+    this.eraseHighlighterOnly = false;
+    this.eraserSizes = [10, 20, 36];
+    this.activeEraserSizeIdx = 1;
+
+    this.straightHighlighter = false;
+    this.shapeFill = false;
+    this.shapeArrow = false;
+    this.laserMode = 'trail'; // trail | dot
+
+    // Study Tape state
+    this.activeTapeStyleIdx = 0;
+    this.tapeSizes = [18, 28, 40];
+    this.activeTapeSizeIdx = 1;
+    this.straightTape = true;
+
+    // Text Tool contextual properties
+    this.textFont = '-apple-system, "SF Pro Text", sans-serif';
+    this.textSize = 17;
+    this.textAlign = 'left';
+    this.textColor = '#000000';
+    this.focusedTextModel = null;
+    this.focusedTextPageIdx = null;
+
+    // Quick color & stroke width slots (Pen & Highlighter)
+    this.penColors = ['#000000', '#007AFF', '#FF3B30'];
+    this.activePenColorIdx = 0;
+    this.hlColors = ['#FACC15', '#4ADE80', '#F472B6'];
+    this.activeHlColorIdx = 0;
+
+    this.penSizes = [2.2, 4.0, 7.2];
+    this.activePenSizeIdx = 0;
+    this.hlSizes = [14, 22, 32];
+    this.activeHlSizeIdx = 1;
+
+    // Undo / Redo stacks keyed by page.id
+    this.undoStacks = new Map();
+    this.redoStacks = new Map();
+
+    // Active drawing / pointer tracking
+    this.isDrawing = false;
+    this.drawingPageIndex = 0;
+    this.activePointerId = null;
+    this.pointerDownPos = null;
+    this.currentStroke = null;
+    this.currentTape = null;
+    this.holdTimer = null;
+    this.lastMovePt = null;
+    this.pdfBgCache = new Map();
+
+    // Touch pan / pinch / 2-3 finger tap Undo-Redo
+    this.touchPointers = new Map();
+    this.gestureStartDist = 0;
+    this.gestureStartZoom = 1;
+    this.gestureMaxFingers = 0;
+    this.gestureMoved = false;
+    this.gestureStartTime = 0;
+
+    // Pull-beyond-bottom to create new page + Scroll pill auto-hide
+    this.pullDistance = 0;
+    this.pullCooldownUntil = 0;
+    this.wheelDecayTimer = null;
+    this.scrollPillTimer = null;
+
+    // Lasso & Clipboard state
+    this.lassoPoints = [];
+    this.selection = null;
+    this.selectionPageIndex = 0;
+    this.lassoDragMode = null;
+    this.lassoDragStart = null;
+    this.lassoClipboard = null;
+
+    // Laser trails
+    this.laserTrails = [];
+    this.laserDot = null;
+    this.laserPageIndex = 0;
+    this.laserAnimFrame = null;
+
+    // Zoom Window
+    this.zoomWindowOpen = false;
+    this.zoomBox = { x: 48, y: 120, w: 320, h: 90 };
+    this.zoomAutoArmed = false;
+    this.isZoomDrawing = false;
+
+    // Synced Audio Recorder
+    this.audioRecorder = new AudioNoteRecorder(db);
+    this.playbackHighlightMs = null;
+
+    this.saveDebounce = null;
+  }
+
+  async init() {
+    await db.init();
+    await this.reloadLibraryData();
+    this.cacheDom();
+    installWorkspaceExtras(this);
+    this.bindLibraryEvents();
+    this.bindEditorEvents();
+    this.bindViewportScrollAndPull();
+    this.bindZoomWindowEvents();
+    this.bindAudioEvents();
+    this.renderNewNotebookPickers();
+    this.renderContextualRightGroup();
+    this.renderLibrary();
+  }
+
+  async reloadLibraryData() {
+    this.folders = await db.getAll('folders');
+    this.notebooks = await db.getAll('notebooks');
+    this.customElements = await db.getAll('elements');
+  }
+
+  cacheDom() {
+    this.libView = document.getElementById('library-view');
+    this.libSidebar = document.getElementById('lib-sidebar');
+    this.libTitleEl = document.getElementById('lib-current-title');
+    this.folderUpBtn = document.getElementById('btn-folder-up');
+    this.libSortBar = document.getElementById('lib-sort-bar');
+    this.libSearchPanel = document.getElementById('lib-search-panel');
+    this.libGrid = document.getElementById('library-grid');
+    this.multiSelectBar = document.getElementById('multi-select-bar');
+
+    this.editorView = document.getElementById('editor-view');
+    this.editorChrome = document.getElementById('editor-chrome');
+    this.exitFocusBtn = document.getElementById('btn-exit-focus-mode');
+    this.tabsBar = document.getElementById('tabs-bar');
+    this.tbRight = document.getElementById('tb-contextual-right');
+    this.navBookmarkBtn = document.getElementById('btn-nav-bookmark');
+    this.navBookmarkIcon = document.getElementById('icon-nav-bookmark');
+
+    this.viewport = document.getElementById('canvas-viewport');
+    this.scrollPagePill = document.getElementById('scroll-page-pill');
+    this.pagesStack = document.getElementById('pages-stack');
+    this.pullZone = document.getElementById('pull-new-page-zone');
+    this.pullLabel = document.getElementById('pull-new-page-label');
+    this.pullFill = document.getElementById('pull-progress-fill');
+
+    this.lassoPill = document.getElementById('lasso-action-pill');
+    this.zoomTargetBox = document.getElementById('zoom-target-box');
+    this.zoomDock = document.getElementById('zoom-window-dock');
+    this.zoomCanvas = document.getElementById('zoom-canvas');
+    this.audioStatusBar = document.getElementById('audio-status-bar');
+
+    this.popover = document.getElementById('tool-popover');
+    this.popoverArrow = document.getElementById('popover-arrow');
+    this.popoverContent = document.getElementById('popover-content');
+  }
+
+  showToast(msg) {
+    const t = document.getElementById('gn-toast');
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => t.classList.add('hidden'), 2200);
+  }
+
+  // ==================== ANCHORED ARROW POP-OVER ENGINE (Apple HIG) ====================
+  openAnchoredPopover(anchorEl, html, widthPx = 270) {
+    this.popoverContent.innerHTML = html;
+    this.popover.style.width = `${widthPx}px`;
+    this.popover.classList.remove('hidden');
+
+    if (!anchorEl) {
+      this.popover.style.left = `${Math.max(12, (window.innerWidth - widthPx) / 2)}px`;
+      this.popover.style.top = '96px';
+      this.popoverArrow.style.left = '50%';
+      return;
+    }
+
+    const rect = anchorEl.getBoundingClientRect();
+    const anchorCenterX = rect.left + rect.width / 2;
+    const popW = this.popover.offsetWidth || widthPx;
+    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, anchorCenterX - popW / 2));
+    const top = Math.min(window.innerHeight - 280, rect.bottom + 10);
+
+    this.popover.style.left = `${Math.round(left)}px`;
+    this.popover.style.top = `${Math.round(top)}px`;
+
+    const arrowX = Math.max(18, Math.min(popW - 18, anchorCenterX - left));
+    this.popoverArrow.style.left = `${Math.round(arrowX)}px`;
+  }
+
+  closePopover() {
+    this.popover.classList.add('hidden');
+  }
+
+  // ==================== 1. LIBRARY VIEW (GOODNOTES 6) ====================
+  bindLibraryEvents() {
+    // Sidebar collapse toggle
+    document.getElementById('btn-sidebar-toggle').addEventListener('click', () => {
+      this.libSidebar.classList.toggle('collapsed');
+    });
+
+    // 5 Main Sidebar Navigation Items
+    document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.closePopover();
+        document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.activeNav = btn.dataset.nav;
+        if (this.activeNav !== 'documents') this.currentFolderId = null;
+        this.exitMultiSelect();
+        this.renderLibrary();
+      });
+    });
+
+    // Subfolder `<` Back Button
+    this.folderUpBtn.addEventListener('click', () => {
+      if (this.activeNav === 'trash') {
+        this.activeNav = 'documents';
+        document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === 'documents'));
+      } else if (this.currentFolderId) {
+        const cur = this.folders.find((f) => f.id === this.currentFolderId);
+        this.currentFolderId = cur?.parentId || null;
+      }
+      this.renderLibrary();
+    });
+
+    // Top-right 4 SF Symbols buttons:
+    // 1. Grid / List View Switcher
+    document.getElementById('btn-view-mode').addEventListener('click', () => {
+      this.listViewMode = !this.listViewMode;
+      this.libGrid.classList.toggle('list-mode', this.listViewMode);
+      const icon = document.getElementById('icon-view-mode');
+      icon.innerHTML = this.listViewMode
+        ? `<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/>`
+        : `<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`;
+    });
+
+    // 2. Multi-Select Checkmark Button
+    document.getElementById('btn-multi-select').addEventListener('click', (e) => {
+      this.multiSelectMode = !this.multiSelectMode;
+      e.currentTarget.classList.toggle('active', this.multiSelectMode);
+      this.selectedDocIds.clear();
+      this.multiSelectBar.classList.toggle('hidden', !this.multiSelectMode);
+      this.updateMultiSelectCount();
+      this.renderLibrary();
+    });
+
+    document.getElementById('btn-batch-done').addEventListener('click', () => this.exitMultiSelect());
+
+    document.getElementById('btn-batch-fav').addEventListener('click', async () => {
+      for (const id of this.selectedDocIds) {
+        const nb = this.notebooks.find((n) => n.id === id);
+        if (nb) { nb.favorite = true; await db.put('notebooks', nb); }
+        const fl = this.folders.find((f) => f.id === id);
+        if (fl) { fl.favorite = true; await db.put('folders', fl); }
+      }
+      this.exitMultiSelect();
+      this.showToast('Seçilenler favorilere eklendi');
+    });
+
+    document.getElementById('btn-batch-dup').addEventListener('click', async () => {
+      for (const id of this.selectedDocIds) {
+        const nb = this.notebooks.find((n) => n.id === id);
+        if (nb) {
+          const clone = structuredClone(nb);
+          clone.id = uid('nb');
+          clone.title = `${nb.title} Kopyası`;
+          clone.updatedAt = Date.now();
+          await db.put('notebooks', clone);
+        }
+      }
+      await this.reloadLibraryData();
+      this.exitMultiSelect();
+      this.showToast('Seçilen belgeler çoğaltıldı');
+    });
+
+    document.getElementById('btn-batch-trash').addEventListener('click', async () => {
+      for (const id of this.selectedDocIds) {
+        const nb = this.notebooks.find((n) => n.id === id);
+        if (nb) { nb.trashed = true; await db.put('notebooks', nb); }
+        const fl = this.folders.find((f) => f.id === id);
+        if (fl) { fl.trashed = true; await db.put('folders', fl); }
+      }
+      await this.reloadLibraryData();
+      this.exitMultiSelect();
+      this.showToast('Çöp kutusuna taşındı');
+    });
+
+    // 3. Notifications Bell Button
+    document.getElementById('btn-notifications').addEventListener('click', (e) => {
+      this.openAnchoredPopover(
+        e.currentTarget,
+        `
+          <div class="popover-title">Bildirimler</div>
+          <div style="padding:14px 8px;text-align:center;font-size:13.5px;color:var(--hig-text-secondary);">
+            Yeni bildirim yok.<br/>Paylaşılan belge davetleri ve yedekleme durumları burada görünür.
+          </div>
+        `,
+        270
+      );
+    });
+
+    // 4. Settings Gear Button (Dark Mode, Trash, Backup Export & Import)
+    document.getElementById('btn-lib-settings').addEventListener('click', (e) => {
+      this.openSettingsGearPopover(e.currentTarget);
+    });
+
+    // Sort Bar: Tarih / İsim / Tür
+    document.querySelectorAll('#sort-segmented .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.sort;
+        if (this.sortBy === key) {
+          this.sortAsc = !this.sortAsc;
+        } else {
+          this.sortBy = key;
+          this.sortAsc = key === 'name';
+        }
+        document.querySelectorAll('#sort-segmented .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        this.renderLibrary();
+      });
+    });
+
+    // Global Search input
+    const searchInp = document.getElementById('global-search-input');
+    const clearSearchBtn = document.getElementById('btn-clear-search');
+    searchInp.addEventListener('input', () => {
+      this.searchQuery = searchInp.value.trim().toLowerCase();
+      clearSearchBtn.classList.toggle('hidden', !this.searchQuery);
+      this.renderLibrary();
+    });
+    clearSearchBtn.addEventListener('click', () => {
+      searchInp.value = '';
+      this.searchQuery = '';
+      clearSearchBtn.classList.add('hidden');
+      this.renderLibrary();
+    });
+
+    // Hidden file inputs for PDF, Image, Camera, Scan, Backup
+    document.getElementById('hidden-pdf-input').addEventListener('change', (e) => this.handlePdfFileSelected(e));
+    document.getElementById('hidden-camera-input').addEventListener('change', (e) => this.handleImageDocumentImport(e, 'Fotoğraf Notu'));
+    document.getElementById('hidden-scan-input').addEventListener('change', (e) => this.handleImageDocumentImport(e, 'Taranan Belge'));
+    document.getElementById('hidden-backup-input').addEventListener('change', (e) => this.handleBackupImport(e));
+
+    // Close modals
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById(btn.dataset.closeModal).classList.add('hidden');
+      });
+    });
+
+    // Confirm New Notebook Modal
+    document.getElementById('btn-create-notebook-confirm').addEventListener('click', async () => {
+      const title = document.getElementById('nb-title-input').value.trim() || 'Yeni Defter';
+      const nb = {
+        id: uid('nb'),
+        title,
+        folderId: this.currentFolderId,
+        coverId: this.newNbCover,
+        defaultTemplate: this.newNbTemplate,
+        defaultPaperColor: 'white',
+        defaultOrientation: this.newNbOrientation,
+        scrollDirection: 'vertical',
+        favorite: false,
+        shared: false,
+        trashed: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        pages: [
+          {
+            id: uid('page'),
+            template: this.newNbTemplate,
+            paperColor: 'white',
+            orientation: this.newNbOrientation,
+            bookmarked: false,
+            outlineTitle: 'Sayfa 1',
+            pdfBgDataUrl: null,
+            strokes: [],
+            shapes: [],
+            tapes: [],
+            texts: [],
+            images: []
+          }
+        ]
+      };
+      await db.put('notebooks', nb);
+      await this.reloadLibraryData();
+      document.getElementById('new-notebook-modal').classList.add('hidden');
+      this.renderLibrary();
+      this.openNotebook(nb.id);
+    });
+  }
+
+  openSettingsGearPopover(anchorEl) {
+    const trashCount = this.notebooks.filter((n) => n.trashed).length + this.folders.filter((f) => f.trashed).length;
+    const isDark = document.body.classList.contains('dark-ui');
+    const isContrast = document.body.classList.contains('high-contrast');
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Ayarlar & Erişilebilirlik</div>
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" id="gear-toggle-dark">
+            <span>Karanlık Görünüm</span>
+            <span style="color:var(--hig-blue);font-weight:600;">${isDark ? 'Açık' : 'Kapalı'}</span>
+          </button>
+          <button class="hig-menu-item" id="gear-toggle-contrast">
+            <span>Yüksek Kontrast</span>
+            <span style="color:var(--hig-blue);font-weight:600;">${isContrast ? 'Açık' : 'Kapalı'}</span>
+          </button>
+          <button class="hig-menu-item" id="gear-open-trash">
+            <span>Çöp Kutusu</span>
+            <span style="color:var(--hig-text-secondary);font-size:13px;">${trashCount} öğe</span>
+          </button>
+          <button class="hig-menu-item" id="gear-export-backup">
+            <span>Bulut / Arşiv Yedeği İndir</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+          <button class="hig-menu-item" id="gear-import-backup">
+            <span>Yedekten Geri Yükle</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </button>
+        </div>
+      `,
+      280
+    );
+
+    document.getElementById('gear-toggle-dark').addEventListener('click', () => {
+      document.body.classList.toggle('dark-ui');
+      this.openSettingsGearPopover(anchorEl);
+    });
+    document.getElementById('gear-toggle-contrast').addEventListener('click', () => {
+      document.body.classList.toggle('high-contrast');
+      this.openSettingsGearPopover(anchorEl);
+    });
+
+    document.getElementById('gear-open-trash').addEventListener('click', () => {
+      this.closePopover();
+      this.activeNav = 'trash';
+      document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.remove('active'));
+      this.renderLibrary();
+    });
+
+    document.getElementById('gear-export-backup').addEventListener('click', async () => {
+      this.closePopover();
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        folders: await db.getAll('folders'),
+        notebooks: await db.getAll('notebooks'),
+        elements: await db.getAll('elements')
+      };
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      this.downloadBlob(blob, `Goodnotes-Yedek-${new Date().toISOString().slice(0, 10)}.json`);
+      this.showToast('Yedek dosyası indirildi');
+    });
+
+    document.getElementById('gear-import-backup').addEventListener('click', () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-backup-input');
+      inp.value = '';
+      inp.click();
+    });
+  }
+
+  // Exact 7-Option "Yeni..." Pop-over Menu
+  openNewItemPopover(anchorEl) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" data-new-opt="notebook">
+            <span>Defter</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="folder">
+            <span>Klasör</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5V7.5z"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="image">
+            <span>Görüntü</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><polyline points="21 15 16 10 6 20"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="camera">
+            <span>Fotoğraf Çek</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="scan">
+            <span>Belge Tara</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7V4h3M17 4h3v3M4 17v3h3M17 20h3v-3"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="import">
+            <span>İçe Aktar</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="quick">
+            <span>Hızlı Not</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="whiteboard">
+            <span>Beyaz Tahta (Sınırsız Tuval)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="4" width="19" height="16" rx="2"/><circle cx="8" cy="10" r="2"/><path d="M12 14l3-3 4 4"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="textdoc">
+            <span>Metin Belgesi (Blok Yazı)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="17" y2="12"/><line x1="4" y1="17" x2="14" y2="17"/></svg>
+          </button>
+          <button class="hig-menu-item" data-new-opt="flashcards">
+            <span>Çalışma Seti (Flashcards)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="6.5" width="15" height="11.5" rx="2"/><path d="M7 4h13a2 2 0 0 1 2 2v9.5"/></svg>
+          </button>
+        </div>
+      `,
+      260
+    );
+
+    this.popoverContent.querySelectorAll('[data-new-opt]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const opt = btn.dataset.newOpt;
+        this.closePopover();
+        if (opt === 'notebook') {
+          document.getElementById('nb-title-input').value = 'Yeni Defter';
+          document.getElementById('new-notebook-modal').classList.remove('hidden');
+        } else if (opt === 'whiteboard') {
+          this.createWhiteboardDoc();
+        } else if (opt === 'textdoc') {
+          this.createTextDocument();
+        } else if (opt === 'flashcards') {
+          this.activeNav = 'flashcards';
+          document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === 'flashcards'));
+          this.renderLibrary();
+        } else if (opt === 'folder') {
+          const title = prompt('Yeni Klasör Adı:', 'Yeni Klasör');
+          if (!title) return;
+          await db.put('folders', {
+            id: uid('fld'),
+            title: title.trim(),
+            color: '#5AC8FA',
+            parentId: this.currentFolderId,
+            favorite: false,
+            trashed: false,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          });
+          await this.reloadLibraryData();
+          this.renderLibrary();
+        } else if (opt === 'image') {
+          const inp = document.getElementById('hidden-camera-input');
+          inp.removeAttribute('capture');
+          inp.value = '';
+          inp.click();
+        } else if (opt === 'camera') {
+          const inp = document.getElementById('hidden-camera-input');
+          inp.setAttribute('capture', 'environment');
+          inp.value = '';
+          inp.click();
+        } else if (opt === 'scan') {
+          const inp = document.getElementById('hidden-scan-input');
+          inp.value = '';
+          inp.click();
+        } else if (opt === 'import') {
+          const inp = document.getElementById('hidden-pdf-input');
+          inp.dataset.mode = 'new-notebook';
+          inp.value = '';
+          inp.click();
+        } else if (opt === 'quick') {
+          this.createQuickNote();
+        }
+      });
+    });
+  }
+
+  async handlePdfFileSelected(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      this.showToast('PDF sayfaları işleniyor...');
+      const pages = await importPdfFileToPages(file, (cur, tot) => {
+        this.showToast(`PDF aktarılıyor: ${cur} / ${tot}`);
+      });
+      pages.forEach((p) => { p.tapes = p.tapes || []; });
+
+      if (e.target.dataset.mode === 'append-pages' && this.activeNotebook) {
+        this.activeNotebook.pages.splice(this.currentPageIndex + 1, 0, ...pages);
+        await this.saveActiveNotebook();
+        await this.renderAllPages();
+        this.scrollToPage(this.currentPageIndex + 1, true);
+        this.showToast(`${pages.length} PDF sayfası eklendi`);
+      } else {
+        const nb = {
+          id: uid('nb'),
+          title: file.name.replace(/\.pdf$/i, ''),
+          folderId: this.currentFolderId,
+          coverId: 'crimson-classic',
+          defaultTemplate: 'blank',
+          defaultPaperColor: 'white',
+          defaultOrientation: pages[0]?.orientation || 'portrait',
+          scrollDirection: 'vertical',
+          favorite: false,
+          shared: false,
+          trashed: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          pages
+        };
+        await db.put('notebooks', nb);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+        this.openNotebook(nb.id);
+      }
+    } catch (err) {
+      console.error(err);
+      this.showToast('PDF okunurken hata oluştu');
+    }
+  }
+
+  async handleImageDocumentImport(e, defaultPrefix) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.type === 'application/pdf') {
+      return this.handlePdfFileSelected(e);
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const nb = {
+        id: uid('nb'),
+        title: `${defaultPrefix} — ${new Date().toLocaleDateString('tr-TR')}`,
+        folderId: this.currentFolderId,
+        coverId: 'slate-pro',
+        defaultTemplate: 'blank',
+        defaultPaperColor: 'white',
+        defaultOrientation: 'portrait',
+        scrollDirection: 'vertical',
+        favorite: false,
+        shared: false,
+        trashed: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        pages: [
+          {
+            id: uid('page'),
+            template: 'blank',
+            paperColor: 'white',
+            orientation: 'portrait',
+            bookmarked: false,
+            outlineTitle: 'Sayfa 1',
+            pdfBgDataUrl: reader.result,
+            strokes: [],
+            shapes: [],
+            tapes: [],
+            texts: [],
+            images: []
+          }
+        ]
+      };
+      await db.put('notebooks', nb);
+      await this.reloadLibraryData();
+      this.renderLibrary();
+      this.openNotebook(nb.id);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async handleBackupImport(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      for (const f of (data.folders || [])) await db.put('folders', f);
+      for (const n of (data.notebooks || [])) await db.put('notebooks', n);
+      for (const el of (data.elements || [])) await db.put('elements', el);
+      await this.reloadLibraryData();
+      this.renderLibrary();
+      this.showToast('Yedek geri yüklendi');
+    } catch {
+      this.showToast('Geçersiz yedek dosyası');
+    }
+  }
+
+  exitMultiSelect() {
+    this.multiSelectMode = false;
+    this.selectedDocIds.clear();
+    document.getElementById('btn-multi-select').classList.remove('active');
+    this.multiSelectBar.classList.add('hidden');
+    this.renderLibrary();
+  }
+
+  updateMultiSelectCount() {
+    document.getElementById('multi-select-count').textContent = `${this.selectedDocIds.size} seçildi`;
+  }
+
+  renderNewNotebookPickers() {
+    document.querySelectorAll('#nb-orientation-group .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#nb-orientation-group .seg-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.newNbOrientation = btn.dataset.orientation;
+      });
+    });
+
+    const coverRow = document.getElementById('cover-picker-row');
+    coverRow.innerHTML = '';
+    for (const c of NOTEBOOK_COVERS) {
+      const div = document.createElement('div');
+      div.className = `cover-pick-item ${c.id === this.newNbCover ? 'selected' : ''}`;
+      div.innerHTML = `
+        <div class="cover-pick-preview" style="background:${c.bg};">
+          <div style="position:absolute;left:0;top:0;bottom:0;width:10px;background:${c.spine};"></div>
+          <div style="margin:22px 8px 0 16px;height:20px;background:rgba(255,255,255,0.92);border-radius:4px;"></div>
+        </div>
+        <div class="pick-caption">${c.name}</div>
+      `;
+      div.addEventListener('click', () => {
+        this.newNbCover = c.id;
+        coverRow.querySelectorAll('.cover-pick-item').forEach((el) => el.classList.remove('selected'));
+        div.classList.add('selected');
+      });
+      coverRow.appendChild(div);
+    }
+
+    const tplRow = document.getElementById('template-picker-row');
+    tplRow.innerHTML = '';
+    for (const tpl of PAPER_TEMPLATES) {
+      const item = document.createElement('div');
+      item.className = `template-pick-item ${tpl.id === this.newNbTemplate ? 'selected' : ''}`;
+      item.style.width = '112px';
+
+      const previewWrap = document.createElement('div');
+      previewWrap.className = 'template-pick-preview';
+      previewWrap.style.width = '100px';
+      previewWrap.style.height = '132px';
+
+      const miniCanvas = document.createElement('canvas');
+      miniCanvas.width = 200;
+      miniCanvas.height = 264;
+      miniCanvas.style.width = '100%';
+      miniCanvas.style.height = '100%';
+      const mctx = miniCanvas.getContext('2d');
+      mctx.scale(200 / 764, 264 / 1080);
+      renderPaperTemplate(mctx, 764, 1080, tpl.id);
+      previewWrap.appendChild(miniCanvas);
+
+      const cap = document.createElement('div');
+      cap.className = 'pick-caption';
+      cap.textContent = tpl.name;
+
+      item.append(previewWrap, cap);
+      item.addEventListener('click', () => {
+        this.newNbTemplate = tpl.id;
+        tplRow.querySelectorAll('.template-pick-item').forEach((el) => el.classList.remove('selected'));
+        item.classList.add('selected');
+      });
+      tplRow.appendChild(item);
+    }
+  }
+
+  renderLibrary() {
+    const titles = {
+      documents: 'Belgeler',
+      search: 'Arama',
+      shared: 'Paylaşılanlar',
+      favorites: 'Favoriler',
+      marketplace: 'Pazar Yeri',
+      calendar: 'Takvim ve Planlayıcı',
+      flashcards: 'Çalışma Kartları',
+      trash: 'Çöp Kutusu'
+    };
+
+    if (this.activeNav === 'documents' && this.currentFolderId) {
+      const fld = this.folders.find((f) => f.id === this.currentFolderId);
+      this.libTitleEl.textContent = fld ? fld.title : 'Belgeler';
+      this.folderUpBtn.classList.remove('hidden');
+    } else if (this.activeNav === 'trash') {
+      this.libTitleEl.textContent = 'Çöp Kutusu';
+      this.folderUpBtn.classList.remove('hidden');
+    } else {
+      this.libTitleEl.textContent = titles[this.activeNav] || 'Belgeler';
+      this.folderUpBtn.classList.add('hidden');
+    }
+
+    this.libSearchPanel.classList.toggle('hidden', this.activeNav !== 'search');
+    this.libSortBar.classList.toggle('hidden', ['marketplace', 'search', 'calendar', 'flashcards'].includes(this.activeNav));
+
+    this.libGrid.innerHTML = '';
+
+    if (this.activeNav === 'calendar') {
+      this.renderCalendarView();
+      return;
+    }
+
+    if (this.activeNav === 'flashcards') {
+      this.renderFlashcardsLibraryView();
+      return;
+    }
+
+    // Marketplace Tab
+    if (this.activeNav === 'marketplace') {
+      this.renderMarketplaceView();
+      return;
+    }
+
+    // Search Tab
+    if (this.activeNav === 'search') {
+      this.renderGlobalSearchView();
+      return;
+    }
+
+    // First Card: Always Fixed Dashed "Yeni..." Card on Belgeler view
+    if (this.activeNav === 'documents' && !this.multiSelectMode) {
+      const newCard = document.createElement('div');
+      newCard.className = 'new-item-card';
+      newCard.innerHTML = `
+        <div class="new-item-plus-icon">＋</div>
+        <div class="new-item-label">Yeni...</div>
+      `;
+      newCard.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openNewItemPopover(newCard);
+      });
+      this.libGrid.appendChild(newCard);
+    }
+
+    let visibleFolders = [];
+    let visibleNotebooks = [];
+
+    if (this.activeNav === 'documents') {
+      visibleFolders = this.folders.filter((f) => !f.trashed && f.parentId === this.currentFolderId);
+      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && n.folderId === this.currentFolderId);
+    } else if (this.activeNav === 'shared') {
+      visibleFolders = this.folders.filter((f) => !f.trashed && f.shared);
+      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && n.shared);
+      if (visibleFolders.length === 0 && visibleNotebooks.length === 0) {
+        this.libGrid.innerHTML = `
+          <div style="grid-column:1/-1;text-align:center;padding:64px 20px;color:var(--hig-text-secondary);">
+            <div style="font-size:17px;font-weight:600;color:var(--hig-text);margin-bottom:6px;">Paylaşılan Belge Yok</div>
+            <div style="font-size:14px;">Herhangi bir defterin altındaki <strong>⌄</strong> menüsünden "Paylaşıma Aç" seçeneğini kullanarak ortak çalışma başlatabilirsiniz.</div>
+          </div>
+        `;
+        return;
+      }
+    } else if (this.activeNav === 'favorites') {
+      visibleFolders = this.folders.filter((f) => !f.trashed && f.favorite);
+      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && (n.favorite || n.pages.some((p) => p.bookmarked)));
+    } else if (this.activeNav === 'trash') {
+      visibleFolders = this.folders.filter((f) => f.trashed);
+      visibleNotebooks = this.notebooks.filter((n) => n.trashed);
+    }
+
+    const dir = this.sortAsc ? 1 : -1;
+    const sorter = (a, b, kindA, kindB) => {
+      if (this.sortBy === 'name') {
+        return a.title.localeCompare(b.title, 'tr') * dir;
+      }
+      if (this.sortBy === 'type') {
+        if (kindA !== kindB) return kindA.localeCompare(kindB) * dir;
+        return (b.updatedAt - a.updatedAt);
+      }
+      return (a.updatedAt - b.updatedAt) * dir;
+    };
+
+    const combined = [
+      ...visibleFolders.map((f) => ({ kind: 'folder', item: f })),
+      ...visibleNotebooks.map((n) => ({ kind: 'notebook', item: n }))
+    ].sort((x, y) => sorter(x.item, y.item, x.kind, y.kind));
+
+    for (const entry of combined) {
+      if (entry.kind === 'folder') this.libGrid.appendChild(this.buildFolderCard(entry.item));
+      else this.libGrid.appendChild(this.buildNotebookCard(entry.item));
+    }
+  }
+
+  renderGlobalSearchView() {
+    const q = this.searchQuery;
+    if (!q) {
+      this.libGrid.innerHTML = `
+        <div style="grid-column:1/-1;text-align:center;padding:56px 20px;color:var(--hig-text-secondary);font-size:14.5px;">
+          Belge adlarında, sayfa başlıklarında, metin kutularında ve el yazısı notlarda arama yapın.
+        </div>
+      `;
+      return;
+    }
+
+    const matchedFolders = this.folders.filter((f) => !f.trashed && f.title.toLowerCase().includes(q));
+    const matchedNotebooks = this.notebooks.filter((n) => {
+      if (n.trashed) return false;
+      if (n.title.toLowerCase().includes(q)) return true;
+      return n.pages.some((p) =>
+        (p.outlineTitle || '').toLowerCase().includes(q) ||
+        (p.texts || []).some((t) => (t.text || '').toLowerCase().includes(q)) ||
+        (p.strokes || []).some((s) => (s.ocrText || '').toLowerCase().includes(q))
+      );
+    });
+
+    if (!matchedFolders.length && !matchedNotebooks.length) {
+      this.libGrid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--hig-text-secondary);">"${this.escapeHtml(q)}" için sonuç bulunamadı.</div>`;
+      return;
+    }
+
+    for (const fld of matchedFolders) this.libGrid.appendChild(this.buildFolderCard(fld));
+    for (const nb of matchedNotebooks) this.libGrid.appendChild(this.buildNotebookCard(nb));
+  }
+
+  renderMarketplaceView() {
+    this.libGrid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(280px, 1fr))';
+    for (const pack of MARKETPLACE_PACKS) {
+      const installed = this.installedPacks.has(pack.id);
+      const card = document.createElement('div');
+      card.className = 'market-card';
+      card.innerHTML = `
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:16px;">${pack.title}</strong>
+            <span style="font-size:12px;color:var(--hig-blue);font-weight:600;">${pack.badge}</span>
+          </div>
+          <div style="font-size:13px;color:var(--hig-text-secondary);margin-bottom:14px;">${pack.subtitle}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${pack.stickers.map((s) => `
+              <span style="padding:5px 10px;border-radius:8px;background:${s.bg};border:1px solid ${s.border};color:${s.color};font-size:12px;font-weight:600;">
+                ${s.emoji} ${s.text}
+              </span>
+            `).join('')}
+          </div>
+        </div>
+        <button class="${installed ? 'hig-btn-secondary' : 'hig-btn-primary'}" style="width:100%;">
+          ${installed ? '✓ Öğelere Eklendi' : 'Öğelere Ekle'}
+        </button>
+      `;
+      card.querySelector('button').addEventListener('click', async () => {
+        if (installed) return;
+        for (const st of pack.stickers) {
+          const dataUrl = this.renderStickerBadgeDataUrl(st);
+          const elItem = { id: uid('el'), createdAt: Date.now(), dataUrl };
+          await db.put('elements', elItem);
+          this.customElements.push(elItem);
+        }
+        this.installedPacks.add(pack.id);
+        this.renderLibrary();
+        this.showToast(`"${pack.title}" Öğeler menüsüne eklendi`);
+      });
+      this.libGrid.appendChild(card);
+    }
+    setTimeout(() => { this.libGrid.style.gridTemplateColumns = ''; }, 0);
+  }
+
+  buildFolderCard(fld) {
+    const el = document.createElement('div');
+    el.className = 'doc-card';
+    const dateStr = new Date(fld.updatedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
+    const isChecked = this.selectedDocIds.has(fld.id);
+
+    el.innerHTML = `
+      <button class="card-fav-star ${fld.favorite ? 'is-fav' : ''}" title="Favori">★</button>
+      ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
+      <div class="folder-card-visual" style="background: linear-gradient(150deg, ${fld.color || '#007AFF'}, ${fld.color || '#5AC8FA'});">
+        <span style="font-size:22px;position:absolute;top:14px;left:14px;">${fld.icon || '📁'}</span>
+        <span style="color:#fff;font-size:12px;font-weight:600;">${this.notebooks.filter((n) => !n.trashed && n.folderId === fld.id).length} öğe</span>
+      </div>
+      <div class="doc-meta">
+        <div class="doc-title-btn">
+          <span class="doc-title-text">${this.escapeHtml(fld.title)}</span>
+        </div>
+        <div class="doc-sub-row">
+          <span>${dateStr}</span>
+          <button class="card-chevron-btn" title="Klasör İşlemleri">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="4 6 8 10 12 6"/></svg>
+          </button>
+        </div>
+      </div>
+    `;
+
+    el.querySelector('.card-fav-star').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      fld.favorite = !fld.favorite;
+      await db.put('folders', fld);
+      this.renderLibrary();
+    });
+
+    el.querySelector('.card-chevron-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openCardContextMenu(e.currentTarget, fld, 'folder');
+    });
+
+    el.addEventListener('click', () => {
+      if (this.multiSelectMode) {
+        if (this.selectedDocIds.has(fld.id)) this.selectedDocIds.delete(fld.id);
+        else this.selectedDocIds.add(fld.id);
+        this.updateMultiSelectCount();
+        this.renderLibrary();
+        return;
+      }
+      if (fld.trashed) return;
+      this.activeNav = 'documents';
+      this.currentFolderId = fld.id;
+      this.renderLibrary();
+    });
+
+    return el;
+  }
+
+  buildNotebookCard(nb) {
+    const cover = NOTEBOOK_COVERS.find((c) => c.id === nb.coverId) || NOTEBOOK_COVERS[0];
+    const el = document.createElement('div');
+    el.className = 'doc-card';
+    const dateStr = new Date(nb.updatedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
+    const isChecked = this.selectedDocIds.has(nb.id);
+
+    el.innerHTML = `
+      <button class="card-fav-star ${nb.favorite ? 'is-fav' : ''}" title="Favori">★</button>
+      ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
+      <div class="notebook-cover-3d" style="background: ${cover.bg};">
+        <div class="notebook-spine" style="background: ${cover.spine};"></div>
+        <div class="notebook-label-plate">${this.escapeHtml(nb.title)}</div>
+      </div>
+      <div class="doc-meta">
+        <div class="doc-title-btn">
+          <span class="doc-title-text">${this.escapeHtml(nb.title)}</span>
+        </div>
+        <div class="doc-sub-row">
+          <span>${dateStr}</span>
+          <button class="card-chevron-btn" title="Belge Menüsü">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="4 6 8 10 12 6"/></svg>
+          </button>
+        </div>
+      </div>
+    `;
+
+    el.querySelector('.card-fav-star').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      nb.favorite = !nb.favorite;
+      await db.put('notebooks', nb);
+      this.renderLibrary();
+    });
+
+    el.querySelector('.card-chevron-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openCardContextMenu(e.currentTarget, nb, 'notebook');
+    });
+
+    el.addEventListener('click', () => {
+      if (this.multiSelectMode) {
+        if (this.selectedDocIds.has(nb.id)) this.selectedDocIds.delete(nb.id);
+        else this.selectedDocIds.add(nb.id);
+        this.updateMultiSelectCount();
+        this.renderLibrary();
+        return;
+      }
+      if (nb.trashed) {
+        this.showToast('Açmak için önce çöp kutusundan geri yükleyin');
+        return;
+      }
+      this.openNotebook(nb.id);
+    });
+
+    return el;
+  }
+
+  openCardContextMenu(anchorEl, item, kind) {
+    const storeName = kind === 'folder' ? 'folders' : 'notebooks';
+    if (item.trashed) {
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="hig-menu-list">
+            <button class="hig-menu-item" id="ctx-restore"><span>Geri Yükle</span></button>
+            <button class="hig-menu-item danger" id="ctx-perm-del"><span>Kalıcı Olarak Sil</span></button>
+          </div>
+        `,
+        220
+      );
+      document.getElementById('ctx-restore').onclick = async () => {
+        item.trashed = false;
+        await db.put(storeName, item);
+        await this.reloadLibraryData();
+        this.closePopover();
+        this.renderLibrary();
+      };
+      document.getElementById('ctx-perm-del').onclick = async () => {
+        await db.delete(storeName, item.id);
+        await this.reloadLibraryData();
+        this.closePopover();
+        this.renderLibrary();
+      };
+      return;
+    }
+
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" id="ctx-rename"><span>Yeniden Adlandır</span></button>
+          ${kind === 'folder' ? `
+            <div style="padding:8px 6px;border-bottom:0.5px solid var(--hig-separator);">
+              <div style="font-size:11px;color:var(--hig-text-secondary);margin-bottom:5px;">Klasör Rengi & Simge</div>
+              <div style="display:flex;gap:5px;margin-bottom:6px;">
+                ${FOLDER_COLORS.map((c) => `<button data-fld-col="${c}" style="width:20px;height:20px;border-radius:50%;background:${c};border:${item.color === c ? '2px solid #000' : 'none'};"></button>`).join('')}
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                ${FOLDER_ICONS.map((ic) => `<button data-fld-ico="${ic}" style="font-size:15px;padding:2px 4px;border-radius:5px;background:var(--hig-surface-secondary);">${ic}</button>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+          ${kind === 'notebook' ? `<button class="hig-menu-item" id="ctx-dup"><span>Çoğalt</span></button>` : ''}
+          <button class="hig-menu-item" id="ctx-move"><span>Taşı...</span></button>
+          <button class="hig-menu-item" id="ctx-share"><span>${item.shared ? 'Paylaşımı Kapat' : 'Paylaşıma Aç'}</span></button>
+          <button class="hig-menu-item danger" id="ctx-trash"><span>Çöp Kutusuna Taşı</span></button>
+        </div>
+      `,
+      250
+    );
+
+    this.popoverContent.querySelectorAll('[data-fld-col]').forEach((b) => {
+      b.onclick = async () => {
+        item.color = b.dataset.fldCol;
+        await db.put('folders', item);
+        this.renderLibrary();
+        this.closePopover();
+      };
+    });
+    this.popoverContent.querySelectorAll('[data-fld-ico]').forEach((b) => {
+      b.onclick = async () => {
+        item.icon = b.dataset.fldIco;
+        await db.put('folders', item);
+        this.renderLibrary();
+        this.closePopover();
+      };
+    });
+
+    document.getElementById('ctx-rename').onclick = async () => {
+      this.closePopover();
+      const nv = prompt('Yeni İsim:', item.title);
+      if (nv && nv.trim()) {
+        item.title = nv.trim();
+        item.updatedAt = Date.now();
+        await db.put(storeName, item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+      }
+    };
+
+    const dupBtn = document.getElementById('ctx-dup');
+    if (dupBtn) {
+      dupBtn.onclick = async () => {
+        this.closePopover();
+        const copy = structuredClone(item);
+        copy.id = uid('nb');
+        copy.title = `${item.title} Kopyası`;
+        copy.updatedAt = Date.now();
+        await db.put('notebooks', copy);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+      };
+    }
+
+    const moveBtn = document.getElementById('ctx-move');
+    if (moveBtn) {
+      moveBtn.onclick = async () => {
+        this.closePopover();
+        const folderList = this.folders.filter((f) => !f.trashed);
+        const msg = ['0: Belgeler (Ana Dizin)', ...folderList.map((f, i) => `${i + 1}: ${f.title}`)].join('\n');
+        const pick = prompt(`Hedef klasör numarası:\n${msg}`, '0');
+        if (pick === null) return;
+        const idx = Number(pick);
+        if (idx === 0) item.folderId = null;
+        else if (folderList[idx - 1]) item.folderId = folderList[idx - 1].id;
+        await db.put('notebooks', item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+      };
+    }
+
+    document.getElementById('ctx-share').onclick = async () => {
+      this.closePopover();
+      item.shared = !item.shared;
+      await db.put(storeName, item);
+      await this.reloadLibraryData();
+      this.renderLibrary();
+      this.showToast(item.shared ? 'Paylaşılanlar sekmesine eklendi' : 'Paylaşım kapatıldı');
+    };
+
+    document.getElementById('ctx-trash').onclick = async () => {
+      this.closePopover();
+      item.trashed = true;
+      await db.put(storeName, item);
+      await this.reloadLibraryData();
+      this.renderLibrary();
+      this.showToast('Çöp kutusuna taşındı');
+    };
+  }
+
+  async createQuickNote() {
+    const nb = {
+      id: uid('nb'),
+      title: `Hızlı Not — ${new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`,
+      folderId: this.currentFolderId,
+      coverId: 'ocean-leather',
+      defaultTemplate: 'squared',
+      defaultPaperColor: 'white',
+      defaultOrientation: 'portrait',
+      scrollDirection: 'vertical',
+      favorite: false,
+      shared: false,
+      trashed: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      pages: [
+        {
+          id: uid('page'),
+          template: 'squared',
+          paperColor: 'white',
+          orientation: 'portrait',
+          bookmarked: false,
+          outlineTitle: 'Sayfa 1',
+          pdfBgDataUrl: null,
+          strokes: [],
+          shapes: [],
+          tapes: [],
+          texts: [],
+          images: []
+        }
+      ]
+    };
+    await db.put('notebooks', nb);
+    await this.reloadLibraryData();
+    this.openNotebook(nb.id);
+  }
+
+  // ==================== 2. DOCUMENT EDITOR WORKSPACE (4 LAYERS) ====================
+  async openNotebook(notebookId) {
+    const nb = await db.get('notebooks', notebookId);
+    if (!nb) return;
+
+    nb.pages.forEach((p) => { p.tapes = p.tapes || []; });
+
+    if (!this.openTabs.includes(notebookId)) {
+      this.openTabs.push(notebookId);
+    }
+    this.activeNotebook = nb;
+    this.currentPageIndex = 0;
+    this.clearSelection();
+
+    this.libView.classList.add('hidden');
+    this.editorView.classList.remove('hidden');
+
+    this.fitPageZoom();
+    this.renderTabsBar();
+    await this.renderAllPages();
+    this.renderTextDocumentMode?.();
+    this.updateRulerDOM?.();
+    if (this.splitViewOpen) this.renderSplitSecondaryPane?.();
+    this.viewport.scrollTop = 0;
+    this.flashScrollPagePill();
+  }
+
+  fitPageZoom() {
+    if (!this.activeNotebook) return;
+    const first = this.activeNotebook.pages[0];
+    const dim = getPageDimensions(first?.orientation || 'portrait');
+    const availW = Math.max(320, window.innerWidth - 48);
+    this.zoomLevel = Math.min(1.12, Math.max(0.55, availW / dim.width));
+  }
+
+  renderTabsBar() {
+    this.tabsBar.innerHTML = '';
+    for (const tabId of this.openTabs) {
+      const cached = tabId === this.activeNotebook?.id
+        ? this.activeNotebook
+        : this.notebooks.find((n) => n.id === tabId);
+      if (!cached) continue;
+
+      const tab = document.createElement('div');
+      tab.className = `gn-tab ${tabId === this.activeNotebook?.id ? 'active' : ''}`;
+      tab.innerHTML = `
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <span class="gn-tab-title">${this.escapeHtml(cached.title)}</span>
+        <button class="gn-tab-close" title="Sekmeyi Kapat">✕</button>
+      `;
+      tab.addEventListener('click', () => {
+        if (tabId !== this.activeNotebook?.id) this.openNotebook(tabId);
+      });
+      tab.querySelector('.gn-tab-close').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await this.saveActiveNotebook();
+        this.openTabs = this.openTabs.filter((id) => id !== tabId);
+        if (this.openTabs.length === 0) {
+          this.backToLibrary();
+        } else if (tabId === this.activeNotebook?.id) {
+          this.openNotebook(this.openTabs[this.openTabs.length - 1]);
+        } else {
+          this.renderTabsBar();
+        }
+      });
+      this.tabsBar.appendChild(tab);
+    }
+  }
+
+  async backToLibrary() {
+    this.closePopover();
+    this.setReadingFocusMode(false);
+    this.audioRecorder.stopPlayback();
+    if (this.audioRecorder.isRecording) await this.audioRecorder.stopRecording();
+    await this.saveActiveNotebook();
+    await this.reloadLibraryData();
+    this.editorView.classList.add('hidden');
+    this.libView.classList.remove('hidden');
+    this.renderLibrary();
+  }
+
+  getPage(idx = this.currentPageIndex) {
+    if (!this.activeNotebook) return null;
+    return this.activeNotebook.pages[idx] || this.activeNotebook.pages[0];
+  }
+
+  getPageView(idx = this.currentPageIndex) {
+    return this.pageViews[idx] || this.pageViews[0] || null;
+  }
+
+  updateEditorHeaderState() {
+    if (!this.activeNotebook) return;
+    document.getElementById('editor-doc-title').textContent = this.activeNotebook.title;
+    const page = this.getPage(this.currentPageIndex);
+    const isBm = !!page?.bookmarked;
+    this.navBookmarkBtn.classList.toggle('active', isBm);
+    this.navBookmarkIcon.setAttribute('fill', isBm ? 'currentColor' : 'none');
+    this.scrollPagePill.textContent = `Sayfa ${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
+  }
+
+  flashScrollPagePill() {
+    if (!this.activeNotebook) return;
+    this.scrollPagePill.textContent = `Sayfa ${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
+    this.scrollPagePill.classList.add('visible');
+    clearTimeout(this.scrollPillTimer);
+    this.scrollPillTimer = setTimeout(() => {
+      this.scrollPagePill.classList.remove('visible');
+    }, 1100);
+  }
+
+  scrollToPage(pageIdx, smooth = true) {
+    const view = this.pageViews[pageIdx];
+    if (!view) return;
+    this.currentPageIndex = pageIdx;
+    this.updateEditorHeaderState();
+    view.wrapper.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    this.flashScrollPagePill();
+  }
+
+  // ==================== BUILD & RENDER VERTICAL MULTI-PAGE STACK ====================
+  async renderAllPages() {
+    if (!this.activeNotebook) return;
+
+    this.viewport.appendChild(this.zoomTargetBox);
+    this.viewport.appendChild(this.lassoPill);
+    const vRuler = document.getElementById('virtual-ruler');
+    if (vRuler) this.viewport.appendChild(vRuler);
+
+    this.pagesStack.innerHTML = '';
+    this.pageViews = [];
+
+    for (let idx = 0; idx < this.activeNotebook.pages.length; idx++) {
+      const page = this.activeNotebook.pages[idx];
+      page.tapes = page.tapes || [];
+      const view = this.createPageViewDOM(idx, page);
+      this.pagesStack.appendChild(view.wrapper);
+      this.pageViews.push(view);
+      await this.renderSinglePageFull(idx);
+    }
+
+    this.updateEditorHeaderState();
+    this.attachZoomTargetToCurrentPage();
+    this.renderZoomWindowCanvas();
+  }
+
+  createPageViewDOM(pageIndex, page) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'page-stage-wrapper';
+    wrapper.dataset.pageIndex = pageIndex;
+
+    const bookmarkCorner = document.createElement('div');
+    bookmarkCorner.className = `page-bookmark-corner ${page.bookmarked ? '' : 'hidden'}`;
+    bookmarkCorner.innerHTML = `<svg viewBox="0 0 24 36" fill="currentColor"><path d="M0 0h24v36l-12-9-12 9z"/></svg>`;
+
+    const paperCanvas = document.createElement('canvas');
+    paperCanvas.className = 'paper-canvas-el';
+
+    const hlCanvas = document.createElement('canvas');
+    hlCanvas.className = 'page-layer';
+
+    const inkCanvas = document.createElement('canvas');
+    inkCanvas.className = 'page-layer';
+
+    const domOverlay = document.createElement('div');
+    domOverlay.className = 'page-layer';
+    domOverlay.style.zIndex = '12';
+
+    const interCanvas = document.createElement('canvas');
+    interCanvas.className = 'page-layer interaction-canvas-el';
+
+    wrapper.append(bookmarkCorner, paperCanvas, hlCanvas, inkCanvas, domOverlay, interCanvas);
+
+    const view = {
+      pageIndex,
+      pageId: page.id,
+      wrapper,
+      bookmarkCorner,
+      paperCanvas,
+      hlCanvas,
+      inkCanvas,
+      domOverlay,
+      interCanvas
+    };
+
+    this.bindSinglePageCanvasEvents(view);
+    return view;
+  }
+
+  async renderSinglePageFull(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view) return;
+
+    const dim = getPageDimensions(page.orientation);
+    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
+
+    view.wrapper.style.width = `${Math.round(dim.width * this.zoomLevel)}px`;
+    view.wrapper.style.height = `${Math.round(dim.height * this.zoomLevel)}px`;
+    view.bookmarkCorner.classList.toggle('hidden', !page.bookmarked);
+
+    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
+      c.width = Math.round(dim.width * dpr);
+      c.height = Math.round(dim.height * dpr);
+      c.style.width = '100%';
+      c.style.height = '100%';
+    }
+
+    const pctx = view.paperCanvas.getContext('2d');
+    pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bgSrc = page.pdfBgDataUrl || page.customTemplateDataUrl;
+    if (bgSrc) {
+      let img = this.pdfBgCache.get(page.id + bgSrc.length);
+      if (!img) {
+        img = new Image();
+        img.src = bgSrc;
+        await new Promise((r) => { img.onload = r; img.onerror = r; });
+        this.pdfBgCache.set(page.id + bgSrc.length, img);
+      }
+      pctx.fillStyle = '#FFFFFF';
+      pctx.fillRect(0, 0, dim.width, dim.height);
+      pctx.drawImage(img, 0, 0, dim.width, dim.height);
+    } else {
+      renderPaperTemplate(pctx, dim.width, dim.height, page.template);
+    }
+
+    this.redrawPageInk(pageIndex);
+    this.renderPageDomOverlays(pageIndex);
+  }
+
+  updateAllPageSizesOnZoom() {
+    if (!this.activeNotebook) return;
+    for (let i = 0; i < this.pageViews.length; i++) {
+      const page = this.activeNotebook.pages[i];
+      const view = this.pageViews[i];
+      const dim = getPageDimensions(page.orientation);
+      view.wrapper.style.width = `${Math.round(dim.width * this.zoomLevel)}px`;
+      view.wrapper.style.height = `${Math.round(dim.height * this.zoomLevel)}px`;
+      this.renderPageDomOverlays(i);
+    }
+    this.updateLassoPillPosition();
+    this.updateZoomTargetOverlay();
+  }
+
+  redrawPageInk(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view) return;
+    const dim = getPageDimensions(page.orientation);
+    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
+
+    const hctx = view.hlCanvas.getContext('2d');
+    hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hctx.clearRect(0, 0, dim.width, dim.height);
+
+    const ictx = view.inkCanvas.getContext('2d');
+    ictx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ictx.clearRect(0, 0, dim.width, dim.height);
+
+    const canSee = (layerId) => !this.isItemLayerVisible || this.isItemLayerVisible(page, layerId);
+
+    for (const s of (page.strokes || [])) {
+      if (!canSee(s.layerId)) continue;
+      if (s.tool === 'highlighter' && !s.overInk) drawStroke(hctx, s, this.playbackHighlightMs);
+      else if (s.tool !== 'highlighter') drawStroke(ictx, s, this.playbackHighlightMs);
+    }
+
+    for (const sh of (page.shapes || [])) {
+      if (!canSee(sh.layerId)) continue;
+      drawShape(ictx, sh);
+    }
+
+    // Over-ink highlighters drawn above pen ink when enabled
+    for (const s of (page.strokes || [])) {
+      if (!canSee(s.layerId)) continue;
+      if (s.tool === 'highlighter' && s.overInk) drawStroke(ictx, s, this.playbackHighlightMs);
+    }
+
+    for (const tp of (page.tapes || [])) {
+      if (!canSee(tp.layerId)) continue;
+      drawTape(ictx, tp);
+    }
+
+    this.redrawPageInteraction(pageIndex);
+    if (this.zoomWindowOpen && pageIndex === this.currentPageIndex) {
+      this.renderZoomWindowCanvas();
+    }
+  }
+
+  redrawPageInteraction(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view) return;
+    const dim = getPageDimensions(page.orientation);
+    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
+    const ctx = view.interCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, dim.width, dim.height);
+
+    if (this.currentStroke && this.drawingPageIndex === pageIndex) {
+      drawStroke(ctx, this.currentStroke);
+    }
+
+    if (this.currentTape && this.drawingPageIndex === pageIndex) {
+      drawTape(ctx, this.currentTape);
+    }
+
+    if (this.lassoPoints.length > 1 && this.selectionPageIndex === pageIndex) {
+      ctx.save();
+      ctx.strokeStyle = '#007AFF';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(this.lassoPoints[0].x, this.lassoPoints[0].y);
+      for (let i = 1; i < this.lassoPoints.length; i++) ctx.lineTo(this.lassoPoints[i].x, this.lassoPoints[i].y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.selection?.bounds && this.selectionPageIndex === pageIndex) {
+      const b = this.selection.bounds;
+      ctx.save();
+      ctx.strokeStyle = '#007AFF';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#007AFF';
+      ctx.beginPath();
+      ctx.arc(b.x + b.w, b.y + b.h, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.laserPageIndex === pageIndex) {
+      const lCol = this.laserColor || '#FF3B30';
+      const now = performance.now();
+      for (const tr of this.laserTrails) {
+        const age = tr.releasedAt ? (now - tr.releasedAt) : 0;
+        const alpha = tr.releasedAt ? Math.max(0, 1 - age / 1300) : 1;
+        if (alpha <= 0 || tr.points.length < 2) continue;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.shadowColor = lCol;
+        ctx.shadowBlur = 14;
+        ctx.strokeStyle = lCol;
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(tr.points[0].x, tr.points[0].y);
+        for (let i = 1; i < tr.points.length; i++) ctx.lineTo(tr.points[i].x, tr.points[i].y);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (this.laserDot) {
+        ctx.save();
+        ctx.shadowColor = lCol;
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = lCol;
+        ctx.beginPath();
+        ctx.arc(this.laserDot.x, this.laserDot.y, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(this.laserDot.x, this.laserDot.y, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  renderPageDomOverlays(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view) return;
+    const dim = getPageDimensions(page.orientation);
+
+    view.domOverlay.innerHTML = '';
+    const inner = document.createElement('div');
+    inner.style.width = `${dim.width}px`;
+    inner.style.height = `${dim.height}px`;
+    inner.style.transform = `scale(${this.zoomLevel})`;
+    inner.style.transformOrigin = '0 0';
+    inner.style.position = 'relative';
+    inner.style.pointerEvents = 'none';
+
+    // Interactive PDF Form Fields & Selectable PDF Text (when in Reading Mode or Lasso/Text)
+    for (const ff of (page.pdfFormFields || [])) {
+      if (ff.fieldType === 'checkbox') {
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'pdf-form-input';
+        chk.checked = !!ff.checked;
+        chk.style.left = `${ff.x}px`;
+        chk.style.top = `${ff.y}px`;
+        chk.style.width = `${ff.w}px`;
+        chk.style.height = `${ff.h}px`;
+        chk.onchange = () => { ff.checked = chk.checked; this.scheduleSave(); };
+        inner.appendChild(chk);
+      } else {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'pdf-form-input';
+        inp.value = ff.value || '';
+        inp.placeholder = ff.name || '';
+        inp.style.left = `${ff.x}px`;
+        inp.style.top = `${ff.y}px`;
+        inp.style.width = `${ff.w}px`;
+        inp.style.height = `${ff.h}px`;
+        inp.oninput = () => { ff.value = inp.value; this.scheduleSave(); };
+        inner.appendChild(inp);
+      }
+    }
+
+    if (this.readOnly && page.pdfTextItems?.length) {
+      for (const ti of page.pdfTextItems) {
+        const sp = document.createElement('span');
+        sp.className = 'pdf-selectable-span';
+        sp.style.left = `${ti.x}px`;
+        sp.style.top = `${ti.y}px`;
+        sp.style.fontSize = `${ti.h}px`;
+        sp.textContent = ti.str;
+        inner.appendChild(sp);
+      }
+    }
+
+    for (const imgItem of (page.images || [])) {
+      if (this.isItemLayerVisible && !this.isItemLayerVisible(page, imgItem.layerId)) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'canvas-image-item selected';
+      wrap.style.left = `${imgItem.x}px`;
+      wrap.style.top = `${imgItem.y}px`;
+      wrap.style.width = `${imgItem.w}px`;
+      wrap.style.height = `${imgItem.h}px`;
+      if (imgItem.rotation) wrap.style.transform = `rotate(${imgItem.rotation}deg)`;
+
+      const img = document.createElement('img');
+      img.src = imgItem.src;
+      if (imgItem.mask === 'circle') img.style.borderRadius = '50%';
+      else if (imgItem.mask === 'rounded') img.style.borderRadius = '22px';
+      if (imgItem.cropInset) img.style.clipPath = `inset(${imgItem.cropInset})`;
+      wrap.appendChild(img);
+
+      if (this.readOnly && imgItem.linkTarget) {
+        wrap.style.pointerEvents = 'auto';
+        wrap.style.cursor = 'pointer';
+        wrap.onclick = () => this.followItemLink(imgItem.linkTarget);
+      } else if (!this.readOnly && (this.activeTool === 'lasso' || this.activeTool === 'text')) {
+        wrap.style.pointerEvents = 'auto';
+        const miniBar = document.createElement('div');
+        miniBar.className = 'img-mini-bar';
+        miniBar.innerHTML = `
+          <button data-im-act="rot" title="Döndür">↻</button>
+          <button data-im-act="mask" title="Maskele / Şekil Ver">◯</button>
+          <button data-im-act="crop" title="Kırp">✂</button>
+          <button data-im-act="link" title="Bağlantı Ekle">🔗</button>
+        `;
+        miniBar.querySelectorAll('button').forEach((mb) => {
+          mb.onpointerdown = (ev) => {
+            ev.stopPropagation();
+            const a = mb.dataset.imAct;
+            if (a === 'rot') {
+              imgItem.rotation = ((imgItem.rotation || 0) + 15) % 360;
+            } else if (a === 'mask') {
+              const modes = ['none', 'rounded', 'circle'];
+              imgItem.mask = modes[(modes.indexOf(imgItem.mask || 'none') + 1) % modes.length];
+            } else if (a === 'crop') {
+              imgItem.cropInset = imgItem.cropInset ? null : '10% 10% 10% 10%';
+            } else if (a === 'link') {
+              const lnk = prompt('Sayfa numarası (örn: 2) veya Web URL girin:', imgItem.linkTarget || 'https://');
+              if (lnk !== null) imgItem.linkTarget = lnk.trim();
+            }
+            this.renderPageDomOverlays(pageIndex);
+            this.scheduleSave();
+          };
+        });
+        wrap.appendChild(miniBar);
+        const delBtn = document.createElement('button');
+        delBtn.className = 'item-delete-handle';
+        delBtn.textContent = '✕';
+        delBtn.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          this.pushUndoSnapshot(pageIndex);
+          page.images = page.images.filter((i) => i.id !== imgItem.id);
+          this.renderPageDomOverlays(pageIndex);
+          this.scheduleSave();
+        });
+
+        const resHandle = document.createElement('div');
+        resHandle.className = 'item-resize-handle';
+        this.makeResizable(resHandle, imgItem, pageIndex, () => {
+          wrap.style.width = `${imgItem.w}px`;
+          wrap.style.height = `${imgItem.h}px`;
+        });
+
+        wrap.append(delBtn, resHandle);
+        this.makeDraggable(wrap, imgItem, pageIndex);
+      } else {
+        wrap.style.borderColor = 'transparent';
+        wrap.style.pointerEvents = 'none';
+      }
+
+      inner.appendChild(wrap);
+    }
+
+    for (const txtItem of (page.texts || [])) {
+      const box = document.createElement('div');
+      box.className = 'canvas-text-item';
+      box.contentEditable = (!this.readOnly && this.activeTool === 'text') ? 'true' : 'false';
+      box.style.left = `${txtItem.x}px`;
+      box.style.top = `${txtItem.y}px`;
+      box.style.width = `${txtItem.width || 240}px`;
+      box.style.fontSize = `${txtItem.fontSize || 17}px`;
+      box.style.fontFamily = txtItem.fontFamily || this.textFont;
+      box.style.fontWeight = txtItem.fontWeight || '400';
+      box.style.fontStyle = txtItem.fontStyle || 'normal';
+      box.style.textAlign = txtItem.align || 'left';
+      box.style.color = txtItem.color || '#000000';
+      box.style.background = txtItem.bgColor || 'transparent';
+      box.style.borderColor = txtItem.borderColor || 'transparent';
+      box.style.pointerEvents = (!this.readOnly && this.activeTool === 'text') ? 'auto' : 'none';
+      box.textContent = txtItem.text || '';
+
+      box.addEventListener('focus', () => {
+        this.focusedTextModel = txtItem;
+        this.focusedTextPageIdx = pageIndex;
+      });
+
+      box.addEventListener('input', () => {
+        txtItem.text = box.innerText;
+        this.scheduleSave();
+      });
+
+      box.addEventListener('blur', () => {
+        if (!txtItem.text || !txtItem.text.trim()) {
+          page.texts = page.texts.filter((t) => t.id !== txtItem.id);
+          this.renderPageDomOverlays(pageIndex);
+        }
+        this.scheduleSave();
+      });
+
+      if (!this.readOnly && this.activeTool === 'text') {
+        const del = document.createElement('button');
+        del.className = 'item-delete-handle';
+        del.contentEditable = 'false';
+        del.textContent = '✕';
+        del.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          this.pushUndoSnapshot(pageIndex);
+          page.texts = page.texts.filter((t) => t.id !== txtItem.id);
+          this.renderPageDomOverlays(pageIndex);
+          this.scheduleSave();
+        });
+        box.appendChild(del);
+      }
+
+      inner.appendChild(box);
+    }
+
+    view.domOverlay.appendChild(inner);
+  }
+
+  // ==================== SCROLL PILL & PULL-TO-CREATE-PAGE ====================
+  isViewportAtBottom() {
+    const vp = this.viewport;
+    return vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 12;
+  }
+
+  updatePullVisual(px) {
+    this.pullDistance = Math.max(0, px);
+    const pct = Math.min(100, Math.round((this.pullDistance / PULL_THRESHOLD_PX) * 100));
+    this.pullFill.style.width = `${pct}%`;
+
+    if (pct >= 100) {
+      this.pullZone.classList.add('ready');
+      this.pullLabel.textContent = 'Bırakınca yeni sayfa eklenecek';
+    } else if (pct > 5) {
+      this.pullZone.classList.remove('ready');
+      this.pullLabel.textContent = `↓ Yeni sayfa için çekmeye devam edin (%${pct})`;
+    } else {
+      this.pullZone.classList.remove('ready');
+      this.pullLabel.textContent = '↓ Yeni sayfa oluşturmak için çekmeye devam edin';
+    }
+  }
+
+  async triggerPulledNewPage() {
+    if (!this.activeNotebook || Date.now() < this.pullCooldownUntil) {
+      this.updatePullVisual(0);
+      return;
+    }
+    this.pullCooldownUntil = Date.now() + 850;
+    this.updatePullVisual(0);
+
+    const lastPage = this.activeNotebook.pages[this.activeNotebook.pages.length - 1];
+    const tpl = normalizeTemplateId(lastPage?.template || this.activeNotebook.defaultTemplate || 'squared');
+    const newIndex = this.activeNotebook.pages.length;
+
+    const newPage = {
+      id: uid('page'),
+      template: tpl,
+      paperColor: 'white',
+      orientation: lastPage?.orientation || this.activeNotebook.defaultOrientation || 'portrait',
+      bookmarked: false,
+      outlineTitle: `Sayfa ${newIndex + 1}`,
+      pdfBgDataUrl: null,
+      strokes: [],
+      shapes: [],
+      tapes: [],
+      texts: [],
+      images: []
+    };
+
+    this.activeNotebook.pages.push(newPage);
+    const view = this.createPageViewDOM(newIndex, newPage);
+    this.pagesStack.appendChild(view.wrapper);
+    this.pageViews.push(view);
+    await this.renderSinglePageFull(newIndex);
+    this.currentPageIndex = newIndex;
+    this.updateEditorHeaderState();
+    this.attachZoomTargetToCurrentPage();
+    await this.saveActiveNotebook();
+
+    view.wrapper.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    this.flashScrollPagePill();
+  }
+
+  bindViewportScrollAndPull() {
+    this.viewport.addEventListener('scroll', () => {
+      if (!this.pageViews.length) return;
+      const vpRect = this.viewport.getBoundingClientRect();
+      const centerLine = vpRect.top + vpRect.height * 0.42;
+
+      let bestIdx = this.currentPageIndex;
+      let bestDist = Infinity;
+      for (let i = 0; i < this.pageViews.length; i++) {
+        const r = this.pageViews[i].wrapper.getBoundingClientRect();
+        if (centerLine >= r.top && centerLine <= r.bottom) {
+          bestIdx = i;
+          break;
+        }
+        const d = Math.min(Math.abs(r.top - centerLine), Math.abs(r.bottom - centerLine));
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== this.currentPageIndex) {
+        this.currentPageIndex = bestIdx;
+        this.updateEditorHeaderState();
+        this.attachZoomTargetToCurrentPage();
+        if (this.zoomWindowOpen) this.renderZoomWindowCanvas();
+      }
+      this.flashScrollPagePill();
+    });
+
+    this.viewport.addEventListener('wheel', (e) => {
+      if (!this.activeNotebook || this.readOnly) return;
+      if (e.deltaY > 0 && this.isViewportAtBottom()) {
+        if (Date.now() < this.pullCooldownUntil) return;
+        this.updatePullVisual(this.pullDistance + e.deltaY * 0.38);
+        clearTimeout(this.wheelDecayTimer);
+        if (this.pullDistance >= PULL_THRESHOLD_PX) {
+          this.triggerPulledNewPage();
+        } else {
+          this.wheelDecayTimer = setTimeout(() => this.updatePullVisual(0), 380);
+        }
+      } else if (e.deltaY < 0 && this.pullDistance > 0) {
+        this.updatePullVisual(0);
+      }
+    }, { passive: true });
+
+    let zoneDragging = false, zoneStartY = 0;
+    this.pullZone.addEventListener('pointerdown', (e) => {
+      if (this.readOnly) return;
+      zoneDragging = true;
+      zoneStartY = e.clientY;
+      this.pullZone.setPointerCapture(e.pointerId);
+    });
+    this.pullZone.addEventListener('pointermove', (e) => {
+      if (!zoneDragging) return;
+      this.updatePullVisual(Math.abs(e.clientY - zoneStartY) * 1.3);
+    });
+    this.pullZone.addEventListener('pointerup', () => {
+      if (!zoneDragging) return;
+      zoneDragging = false;
+      if (this.pullDistance >= PULL_THRESHOLD_PX * 0.85) this.triggerPulledNewPage();
+      else this.updatePullVisual(0);
+    });
+  }
+
+  // ==================== UNDO / REDO & PERSISTENCE ====================
+  pushUndoSnapshot(pageIndex = this.currentPageIndex) {
+    const page = this.getPage(pageIndex);
+    if (!page) return;
+    const key = page.id;
+    if (!this.undoStacks.has(key)) this.undoStacks.set(key, []);
+    const stack = this.undoStacks.get(key);
+    stack.push(structuredClone({
+      strokes: page.strokes,
+      shapes: page.shapes,
+      tapes: page.tapes || [],
+      texts: page.texts,
+      images: page.images
+    }));
+    if (stack.length > 35) stack.shift();
+    this.redoStacks.set(key, []);
+  }
+
+  undo() {
+    const idx = this.currentPageIndex;
+    const page = this.getPage(idx);
+    if (!page) return;
+    const stack = this.undoStacks.get(page.id) || [];
+    if (!stack.length) {
+      this.showToast('Geri alınacak işlem yok');
+      return;
+    }
+    const redo = this.redoStacks.get(page.id) || [];
+    redo.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, images: page.images }));
+    this.redoStacks.set(page.id, redo);
+
+    const prev = stack.pop();
+    page.strokes = prev.strokes;
+    page.shapes = prev.shapes;
+    page.tapes = prev.tapes || [];
+    page.texts = prev.texts;
+    page.images = prev.images;
+    this.clearSelection();
+    this.redrawPageInk(idx);
+    this.renderPageDomOverlays(idx);
+    this.scheduleSave();
+  }
+
+  redo() {
+    const idx = this.currentPageIndex;
+    const page = this.getPage(idx);
+    if (!page) return;
+    const redo = this.redoStacks.get(page.id) || [];
+    if (!redo.length) {
+      this.showToast('Yinelenecek işlem yok');
+      return;
+    }
+    const stack = this.undoStacks.get(page.id) || [];
+    stack.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, images: page.images }));
+    this.undoStacks.set(page.id, stack);
+
+    const next = redo.pop();
+    page.strokes = next.strokes;
+    page.shapes = next.shapes;
+    page.tapes = next.tapes || [];
+    page.texts = next.texts;
+    page.images = next.images;
+    this.clearSelection();
+    this.redrawPageInk(idx);
+    this.renderPageDomOverlays(idx);
+    this.scheduleSave();
+  }
+
+  scheduleSave() {
+    clearTimeout(this.saveDebounce);
+    this.saveDebounce = setTimeout(() => this.saveActiveNotebook(), 420);
+  }
+
+  async saveActiveNotebook() {
+    if (!this.activeNotebook) return;
+    this.activeNotebook.updatedAt = Date.now();
+    await db.put('notebooks', this.activeNotebook);
+    const idx = this.notebooks.findIndex((n) => n.id === this.activeNotebook.id);
+    if (idx !== -1) this.notebooks[idx] = this.activeNotebook;
+  }
+
+  makeDraggable(el, model, pageIndex) {
+    let startX = 0, startY = 0, origX = 0, origY = 0, dragging = false;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target.classList.contains('item-resize-handle') || e.target.classList.contains('item-delete-handle')) return;
+      e.stopPropagation();
+      this.pushUndoSnapshot(pageIndex);
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origX = model.x;
+      origY = model.y;
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      model.x = origX + (e.clientX - startX) / this.zoomLevel;
+      model.y = origY + (e.clientY - startY) / this.zoomLevel;
+      el.style.left = `${model.x}px`;
+      el.style.top = `${model.y}px`;
+    });
+    el.addEventListener('pointerup', () => {
+      if (dragging) { dragging = false; this.scheduleSave(); }
+    });
+  }
+
+  makeResizable(handle, model, pageIndex, onUpdate) {
+    let startX = 0, startY = 0, origW = 0, origH = 0, resizing = false;
+    handle.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      this.pushUndoSnapshot(pageIndex);
+      resizing = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origW = model.w;
+      origH = model.h;
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!resizing) return;
+      model.w = Math.max(40, origW + (e.clientX - startX) / this.zoomLevel);
+      model.h = Math.max(40, origH + (e.clientY - startY) / this.zoomLevel);
+      onUpdate();
+    });
+    handle.addEventListener('pointerup', () => {
+      if (resizing) { resizing = false; this.scheduleSave(); }
+    });
+  }
+
+  // ==================== LAYER 1, 2, 3 CONTROLS & DYNAMIC RIGHT GROUP ====================
+  setReadingFocusMode(enabled) {
+    this.readOnly = enabled;
+    this.editorChrome.classList.toggle('hidden', enabled);
+    this.exitFocusBtn.classList.toggle('hidden', !enabled);
+    if (enabled && this.zoomWindowOpen) {
+      this.zoomDock.classList.add('hidden');
+      this.zoomTargetBox.classList.add('hidden');
+    } else if (!enabled && this.zoomWindowOpen) {
+      this.zoomDock.classList.remove('hidden');
+      this.zoomTargetBox.classList.remove('hidden');
+    }
+    this.clearSelection();
+    this.pageViews.forEach((_, idx) => this.renderPageDomOverlays(idx));
+  }
+
+  bindEditorEvents() {
+    // Layer 1 Left Zone:
+    document.getElementById('btn-back-library').addEventListener('click', () => this.backToLibrary());
+    document.getElementById('btn-page-grid').addEventListener('click', () => this.openPagesOverviewModal('thumbs'));
+
+    // In-Document Search Popover
+    document.getElementById('btn-doc-search').addEventListener('click', (e) => {
+      this.openInDocumentSearchPopover(e.currentTarget);
+    });
+
+    // Bookmark Toggle in Top Bar
+    this.navBookmarkBtn.addEventListener('click', () => {
+      const idx = this.currentPageIndex;
+      const page = this.getPage(idx);
+      const view = this.getPageView(idx);
+      if (!page) return;
+      page.bookmarked = !page.bookmarked;
+      if (view) view.bookmarkCorner.classList.toggle('hidden', !page.bookmarked);
+      this.updateEditorHeaderState();
+      this.scheduleSave();
+      this.showToast(page.bookmarked ? `Sayfa ${idx + 1} yer imlerine eklendi` : 'Yer imi kaldırıldı');
+    });
+
+    // Share / Export Popover
+    document.getElementById('btn-export-menu').addEventListener('click', (e) => {
+      this.openExportPopover(e.currentTarget);
+    });
+
+    // Layer 1 Center Zone: Document Title + v chevron Info/Rename Popover
+    document.getElementById('btn-doc-title-info').addEventListener('click', (e) => {
+      this.openDocumentInfoPopover(e.currentTarget);
+    });
+
+    // Layer 1 Right Zone:
+    document.getElementById('btn-readonly-toggle').addEventListener('click', () => {
+      this.setReadingFocusMode(true);
+      this.showToast('Okuma Modu aktif');
+    });
+
+    this.exitFocusBtn.addEventListener('click', () => {
+      this.setReadingFocusMode(false);
+    });
+
+    document.getElementById('btn-add-page').addEventListener('click', (e) => {
+      this.openAddPagePopover(e.currentTarget);
+    });
+
+    document.getElementById('btn-more-page-menu').addEventListener('click', (e) => {
+      this.openMorePagePopover(e.currentTarget);
+    });
+
+    // Layer 3 Left Group: Undo / Redo
+    document.getElementById('btn-undo').addEventListener('click', () => this.undo());
+    document.getElementById('btn-redo').addEventListener('click', () => this.redo());
+
+    // Layer 3 Center Group: Second-Click Anchored Popover Rule!
+    document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const clickedTool = btn.dataset.tool;
+        if (this.activeTool === clickedTool) {
+          this.openToolSettingsPopover(clickedTool, btn);
+          return;
+        }
+        this.closePopover();
+        this.activeTool = clickedTool;
+        this.clearSelection();
+        document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.renderContextualRightGroup();
+        this.pageViews.forEach((_, idx) => this.renderPageDomOverlays(idx));
+      });
+    });
+
+    // Elements & Image Buttons
+    document.getElementById('btn-elements-tool').addEventListener('click', (e) => {
+      this.openElementsPopover(e.currentTarget);
+    });
+
+    document.getElementById('btn-insert-image').addEventListener('click', () => {
+      const inp = document.getElementById('hidden-img-input');
+      inp.value = '';
+      inp.click();
+    });
+
+    document.getElementById('hidden-img-input').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const idx = this.currentPageIndex;
+        const page = this.getPage(idx);
+        if (!page) return;
+        this.pushUndoSnapshot(idx);
+        page.images.push({ id: uid('img'), src: reader.result, x: 140, y: 160, w: 280, h: 220 });
+        this.selectToolProgrammatically('lasso');
+        this.pageViews.forEach((_, i) => this.renderPageDomOverlays(i));
+        this.scheduleSave();
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.querySelectorAll('[data-pages-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-pages-tab]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.renderPagesOverviewTab(btn.dataset.pagesTab);
+      });
+    });
+
+    // Lasso 7-Action Capsule Menu
+    this.lassoPill.querySelectorAll('button[data-lasso-act]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.handleLassoAction(btn.dataset.lassoAct, btn);
+      });
+    });
+
+    // Dismiss popover on outside tap
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.popover.classList.contains('hidden')) {
+        if (
+          !this.popover.contains(e.target) &&
+          !e.target.closest('.gn-layer-toolbar') &&
+          !e.target.closest('.gn-layer-nav') &&
+          !e.target.closest('.lib-header') &&
+          !e.target.closest('.new-item-card') &&
+          !e.target.closest('.card-chevron-btn') &&
+          !e.target.closest('.lasso-action-pill')
+        ) {
+          this.closePopover();
+        }
+      }
+    });
+  }
+
+  selectToolProgrammatically(toolName) {
+    this.activeTool = toolName;
+    document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tool === toolName);
+    });
+    this.renderContextualRightGroup();
+  }
+
+  // Layer 3 Right Group: Dynamic Contextual Properties per Active Tool
+  renderContextualRightGroup() {
+    this.tbRight.innerHTML = '';
+    const tool = this.activeTool;
+
+    // 1. ERASER: Only 3 Eraser Size Circles (Color Circles Hidden!)
+    if (tool === 'eraser') {
+      const pxVisuals = [8, 14, 20];
+      this.eraserSizes.forEach((_, idx) => {
+        const btn = document.createElement('button');
+        btn.className = `size-slot ${idx === this.activeEraserSizeIdx ? 'active' : ''}`;
+        btn.title = 'Silgi Boyutu';
+        const d = pxVisuals[idx];
+        btn.innerHTML = `<span class="eraser-circle-preview" style="width:${d}px;height:${d}px;"></span>`;
+        btn.addEventListener('click', () => {
+          this.activeEraserSizeIdx = idx;
+          this.renderContextualRightGroup();
+        });
+        this.tbRight.appendChild(btn);
+      });
+      return;
+    }
+
+    // 2. TEXT BOX: Font Family, Size (- / pt / +), Alignment, Text Color
+    if (tool === 'text') {
+      const fontSel = document.createElement('select');
+      fontSel.className = 'tb-mini-select';
+      const fonts = [
+        { label: 'SF Pro', val: '-apple-system, "SF Pro Text", sans-serif' },
+        { label: 'Georgia', val: 'Georgia, serif' },
+        { label: 'Menlo', val: 'Menlo, Consolas, monospace' },
+        { label: 'El Yazısı', val: '"Segoe Print", "Bradley Hand", cursive' }
+      ];
+      fonts.forEach((f) => {
+        const opt = document.createElement('option');
+        opt.value = f.val;
+        opt.textContent = f.label;
+        if (this.textFont === f.val) opt.selected = true;
+        fontSel.appendChild(opt);
+      });
+      fontSel.addEventListener('change', () => {
+        this.textFont = fontSel.value;
+        if (this.focusedTextModel) {
+          this.focusedTextModel.fontFamily = this.textFont;
+          this.renderPageDomOverlays(this.focusedTextPageIdx);
+          this.scheduleSave();
+        }
+      });
+
+      const minusBtn = document.createElement('button');
+      minusBtn.className = 'tb-mini-pill';
+      minusBtn.textContent = '−';
+      const sizeLbl = document.createElement('span');
+      sizeLbl.style.fontSize = '12px';
+      sizeLbl.style.fontWeight = '600';
+      sizeLbl.textContent = `${this.textSize}pt`;
+      const plusBtn = document.createElement('button');
+      plusBtn.className = 'tb-mini-pill';
+      plusBtn.textContent = '+';
+
+      minusBtn.onclick = () => {
+        this.textSize = Math.max(10, this.textSize - 2);
+        sizeLbl.textContent = `${this.textSize}pt`;
+        if (this.focusedTextModel) {
+          this.focusedTextModel.fontSize = this.textSize;
+          this.renderPageDomOverlays(this.focusedTextPageIdx);
+          this.scheduleSave();
+        }
+      };
+      plusBtn.onclick = () => {
+        this.textSize = Math.min(56, this.textSize + 2);
+        sizeLbl.textContent = `${this.textSize}pt`;
+        if (this.focusedTextModel) {
+          this.focusedTextModel.fontSize = this.textSize;
+          this.renderPageDomOverlays(this.focusedTextPageIdx);
+          this.scheduleSave();
+        }
+      };
+
+      const alignBtn = document.createElement('button');
+      alignBtn.className = 'tb-mini-pill';
+      const alignLabels = { left: 'Sol', center: 'Orta', right: 'Sağ' };
+      alignBtn.textContent = alignLabels[this.textAlign];
+      alignBtn.onclick = () => {
+        const order = ['left', 'center', 'right'];
+        this.textAlign = order[(order.indexOf(this.textAlign) + 1) % 3];
+        alignBtn.textContent = alignLabels[this.textAlign];
+        if (this.focusedTextModel) {
+          this.focusedTextModel.align = this.textAlign;
+          this.renderPageDomOverlays(this.focusedTextPageIdx);
+          this.scheduleSave();
+        }
+      };
+
+      const colorBtn = document.createElement('button');
+      colorBtn.className = 'color-slot active';
+      colorBtn.innerHTML = `<span class="color-slot-inner" style="background:${this.textColor};"></span>`;
+      colorBtn.onclick = () => {
+        this.openCustomColorCallbackPopover(colorBtn, this.textColor, (hex) => {
+          this.textColor = hex;
+          if (this.focusedTextModel) {
+            this.focusedTextModel.color = hex;
+            this.renderPageDomOverlays(this.focusedTextPageIdx);
+            this.scheduleSave();
+          }
+          this.renderContextualRightGroup();
+        });
+      };
+
+      this.tbRight.append(fontSel, minusBtn, sizeLbl, plusBtn, alignBtn, colorBtn);
+      return;
+    }
+
+    // 3. TAPE TOOL: Pattern/Color Swatches + 3 Tape Width Previews
+    if (tool === 'tape') {
+      TAPE_STYLES.forEach((st, idx) => {
+        const sw = document.createElement('button');
+        sw.className = `tape-swatch ${idx === this.activeTapeStyleIdx ? 'active' : ''}`;
+        sw.title = st.label;
+        sw.style.background = st.color;
+        sw.onclick = () => {
+          this.activeTapeStyleIdx = idx;
+          this.renderContextualRightGroup();
+        };
+        this.tbRight.appendChild(sw);
+      });
+
+      this.tapeSizes.forEach((_, idx) => {
+        const btn = document.createElement('button');
+        btn.className = `size-slot ${idx === this.activeTapeSizeIdx ? 'active' : ''}`;
+        const h = 4 + idx * 3;
+        btn.innerHTML = `<span class="size-line-preview" style="height:${h}px;"></span>`;
+        btn.onclick = () => {
+          this.activeTapeSizeIdx = idx;
+          this.renderContextualRightGroup();
+        };
+        this.tbRight.appendChild(btn);
+      });
+      return;
+    }
+
+    // 4. LASSO TOOL: Paste button if clipboard has items
+    if (tool === 'lasso') {
+      if (this.lassoClipboard) {
+        const pasteBtn = document.createElement('button');
+        pasteBtn.className = 'tb-mini-pill active';
+        pasteBtn.textContent = 'Yapıştır';
+        pasteBtn.onclick = () => this.pasteLassoClipboard();
+        this.tbRight.appendChild(pasteBtn);
+      }
+      return;
+    }
+
+    // 5. LASER POINTER: Trail / Dot mode pills
+    if (tool === 'laser') {
+      ['trail', 'dot'].forEach((m) => {
+        const b = document.createElement('button');
+        b.className = `tb-mini-pill ${this.laserMode === m ? 'active' : ''}`;
+        b.textContent = m === 'trail' ? 'İzli Lazer' : 'Nokta Lazer';
+        b.onclick = () => {
+          this.laserMode = m;
+          this.renderContextualRightGroup();
+        };
+        this.tbRight.appendChild(b);
+      });
+      return;
+    }
+
+    // 6. DEFAULT (PEN, HIGHLIGHTER, SHAPES): 3 Quick Color Circles + 3 Stroke Width Previews
+    const isHl = tool === 'highlighter';
+    const colors = isHl ? this.hlColors : this.penColors;
+    const activeCIdx = isHl ? this.activeHlColorIdx : this.activePenColorIdx;
+
+    colors.forEach((hex, idx) => {
+      const btn = document.createElement('button');
+      btn.className = `color-slot ${idx === activeCIdx ? 'active' : ''}`;
+      btn.innerHTML = `<span class="color-slot-inner" style="background:${hex};"></span>`;
+      btn.addEventListener('click', () => {
+        if ((isHl ? this.activeHlColorIdx : this.activePenColorIdx) === idx) {
+          this.openColorPalettePopover(btn, idx, isHl);
+        } else {
+          if (isHl) this.activeHlColorIdx = idx;
+          else this.activePenColorIdx = idx;
+          this.renderContextualRightGroup();
+        }
+      });
+      this.tbRight.appendChild(btn);
+    });
+
+    const sizes = isHl ? this.hlSizes : this.penSizes;
+    const activeSIdx = isHl ? this.activeHlSizeIdx : this.activePenSizeIdx;
+
+    sizes.forEach((_, idx) => {
+      const btn = document.createElement('button');
+      btn.className = `size-slot ${idx === activeSIdx ? 'active' : ''}`;
+      const h = isHl ? (5 + idx * 3) : (2 + idx * 2);
+      btn.innerHTML = `<span class="size-line-preview" style="height:${h}px;"></span>`;
+      btn.addEventListener('click', () => {
+        if ((isHl ? this.activeHlSizeIdx : this.activePenSizeIdx) === idx) {
+          this.openThicknessPopover(btn, idx, isHl);
+        } else {
+          if (isHl) this.activeHlSizeIdx = idx;
+          else this.activePenSizeIdx = idx;
+          this.renderContextualRightGroup();
+        }
+      });
+      this.tbRight.appendChild(btn);
+    });
+  }
+
+  getActiveColor() {
+    return this.activeTool === 'highlighter' ? this.hlColors[this.activeHlColorIdx] : this.penColors[this.activePenColorIdx];
+  }
+
+  getActiveSize() {
+    return this.activeTool === 'highlighter' ? this.hlSizes[this.activeHlSizeIdx] : this.penSizes[this.activePenSizeIdx];
+  }
+
+  // ==================== SECOND-CLICK ANCHORED POPOVERS ====================
+  openToolSettingsPopover(tool, anchorEl) {
+    if (tool === 'pen') {
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Kalem Ucu ve Hassasiyet</div>
+          <div class="option-grid-2">
+            <button class="option-tile ${this.penType === 'fountain' ? 'active' : ''}" data-pt="fountain">Dolma Kalem</button>
+            <button class="option-tile ${this.penType === 'ball' ? 'active' : ''}" data-pt="ball">Tükenmez</button>
+            <button class="option-tile ${this.penType === 'brush' ? 'active' : ''}" data-pt="brush">Fırça Kalem</button>
+            <button class="option-tile ${this.penType === 'pencil' ? 'active' : ''}" data-pt="pencil">Kurşun Kalem</button>
+          </div>
+          <canvas id="pen-live-preview" width="520" height="90" style="width:100%;height:45px;background:#FFFFFF;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:8px;display:block;"></canvas>
+          <label class="toggle-row">
+            <span>Stabilizasyon: <strong id="stab-lbl">${Math.round((this.penStabilization ?? 0.32) * 100)}%</strong></span>
+            <input type="range" id="rng-stab" min="0" max="0.85" step="0.05" value="${this.penStabilization ?? 0.32}" style="width:110px;" />
+          </label>
+          <label class="toggle-row">
+            <span>Karalayınca Sil</span>
+            <input type="checkbox" id="chk-scribble-erase" ${this.scribbleToErase ? 'checked' : ''} />
+          </label>
+          <label class="toggle-row">
+            <span>Basılı Tutunca Şekle Dönüştür</span>
+            <input type="checkbox" id="chk-hold-shape" ${this.holdToShape ? 'checked' : ''} />
+          </label>
+        `,
+        295
+      );
+
+      const prevCanvas = document.getElementById('pen-live-preview');
+      const pctx = prevCanvas.getContext('2d');
+      pctx.scale(2, 2);
+      const samplePts = [];
+      for (let i = 0; i <= 36; i++) {
+        const t = i / 36;
+        samplePts.push({ x: 18 + t * 224, y: 22 + Math.sin(t * Math.PI * 2.3) * 12, p: 0.35 + Math.sin(t * Math.PI) * 0.55 });
+      }
+      drawStroke(pctx, { tool: 'pen', penType: this.penType, color: this.getActiveColor(), size: Math.max(3, this.getActiveSize() * 1.15), points: samplePts });
+
+      this.popoverContent.querySelectorAll('[data-pt]').forEach((b) => {
+        b.onclick = () => { this.penType = b.dataset.pt; this.openToolSettingsPopover('pen', anchorEl); };
+      });
+      document.getElementById('rng-stab').oninput = (e) => {
+        this.penStabilization = Number(e.target.value);
+        document.getElementById('stab-lbl').textContent = `${Math.round(this.penStabilization * 100)}%`;
+      };
+      document.getElementById('chk-scribble-erase').onchange = (e) => { this.scribbleToErase = e.target.checked; };
+      document.getElementById('chk-hold-shape').onchange = (e) => { this.holdToShape = e.target.checked; };
+    } else if (tool === 'eraser') {
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Silgi Seçenekleri</div>
+          <div class="option-grid-3">
+            <button class="option-tile ${this.eraserType === 'precision' ? 'active' : ''}" data-et="precision">Hassas</button>
+            <button class="option-tile ${this.eraserType === 'standard' ? 'active' : ''}" data-et="standard">Standart</button>
+            <button class="option-tile ${this.eraserType === 'stroke' ? 'active' : ''}" data-et="stroke">Vuruş Silgisi</button>
+          </div>
+          <label class="toggle-row">
+            <span>Yalnızca Fosforlu Kalemi Sil</span>
+            <input type="checkbox" id="chk-erase-hl" ${this.eraseHighlighterOnly ? 'checked' : ''} />
+          </label>
+          <button class="hig-menu-item danger" id="btn-clear-page-all" style="width:100%;justify-content:center;margin-top:6px;">
+            Bu Sayfayı Temizle
+          </button>
+        `,
+        280
+      );
+      this.popoverContent.querySelectorAll('[data-et]').forEach((b) => {
+        b.onclick = () => { this.eraserType = b.dataset.et; this.openToolSettingsPopover('eraser', anchorEl); };
+      });
+      document.getElementById('chk-erase-hl').onchange = (e) => { this.eraseHighlighterOnly = e.target.checked; };
+      document.getElementById('btn-clear-page-all').onclick = () => {
+        const idx = this.currentPageIndex;
+        const page = this.getPage(idx);
+        if (!page) return;
+        this.pushUndoSnapshot(idx);
+        page.strokes = [];
+        page.shapes = [];
+        page.tapes = [];
+        this.redrawPageInk(idx);
+        this.scheduleSave();
+        this.closePopover();
+      };
+    } else if (tool === 'highlighter') {
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Fosforlu Kalem</div>
+          <label class="toggle-row">
+            <span>Düz Çizgide Çiz</span>
+            <input type="checkbox" id="chk-hl-straight" ${this.straightHighlighter ? 'checked' : ''} />
+          </label>
+          <label class="toggle-row">
+            <span>Mürekkebin Üstüne Yerleştir</span>
+            <input type="checkbox" id="chk-hl-over" ${this.hlOverInk ? 'checked' : ''} />
+          </label>
+        `,
+        260
+      );
+      document.getElementById('chk-hl-straight').onchange = (e) => { this.straightHighlighter = e.target.checked; };
+      document.getElementById('chk-hl-over').onchange = (e) => { this.hlOverInk = e.target.checked; };
+    } else if (tool === 'shape') {
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Şekiller</div>
+          <label class="toggle-row">
+            <span>Rengi Doldur</span>
+            <input type="checkbox" id="chk-shp-fill" ${this.shapeFill ? 'checked' : ''} />
+          </label>
+          <label class="toggle-row">
+            <span>Çizgi Ucuna Ok Ekle</span>
+            <input type="checkbox" id="chk-shp-arrow" ${this.shapeArrow ? 'checked' : ''} />
+          </label>
+        `,
+        250
+      );
+      document.getElementById('chk-shp-fill').onchange = (e) => { this.shapeFill = e.target.checked; };
+      document.getElementById('chk-shp-arrow').onchange = (e) => { this.shapeArrow = e.target.checked; };
+    } else if (tool === 'tape') {
+      const idx = this.currentPageIndex;
+      const page = this.getPage(idx);
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Bant Aracı (Çalışma Modu)</div>
+          <label class="toggle-row">
+            <span>Düz Şerit Halinde Çek</span>
+            <input type="checkbox" id="chk-tape-straight" ${this.straightTape ? 'checked' : ''} />
+          </label>
+          <div class="hig-menu-list" style="margin-top:6px;">
+            <button class="hig-menu-item" id="btn-reveal-all-tapes"><span>Tüm Bantları Göster</span></button>
+            <button class="hig-menu-item" id="btn-cover-all-tapes"><span>Tüm Bantları Kapat</span></button>
+          </div>
+        `,
+        265
+      );
+      document.getElementById('chk-tape-straight').onchange = (e) => { this.straightTape = e.target.checked; };
+      document.getElementById('btn-reveal-all-tapes').onclick = () => {
+        (page?.tapes || []).forEach((tp) => { tp.revealed = true; });
+        this.redrawPageInk(idx);
+        this.scheduleSave();
+        this.closePopover();
+      };
+      document.getElementById('btn-cover-all-tapes').onclick = () => {
+        (page?.tapes || []).forEach((tp) => { tp.revealed = false; });
+        this.redrawPageInk(idx);
+        this.scheduleSave();
+        this.closePopover();
+      };
+    } else if (tool === 'laser') {
+      const lColors = ['#FF3B30', '#007AFF', '#34C759', '#AF52DE', '#FF9500'];
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Lazer İşaretçi Stil & Renk</div>
+          <div class="option-grid-2">
+            <button class="option-tile ${this.laserMode === 'trail' ? 'active' : ''}" data-lm="trail">İz Bırakan</button>
+            <button class="option-tile ${this.laserMode === 'dot' ? 'active' : ''}" data-lm="dot">Nokta</button>
+          </div>
+          <div style="display:flex;justify-content:center;gap:8px;margin-top:6px;">
+            ${lColors.map((c) => `<button data-lcol="${c}" style="width:24px;height:24px;border-radius:50%;background:${c};border:${(this.laserColor || '#FF3B30') === c ? '2.5px solid #000' : 'none'};"></button>`).join('')}
+          </div>
+        `,
+        250
+      );
+      this.popoverContent.querySelectorAll('[data-lm]').forEach((b) => {
+        b.onclick = () => {
+          this.laserMode = b.dataset.lm;
+          this.renderContextualRightGroup();
+          this.openToolSettingsPopover('laser', anchorEl);
+        };
+      });
+      this.popoverContent.querySelectorAll('[data-lcol]').forEach((b) => {
+        b.onclick = () => {
+          this.laserColor = b.dataset.lcol;
+          this.openToolSettingsPopover('laser', anchorEl);
+        };
+      });
+    } else {
+      this.closePopover();
+    }
+  }
+
+  openColorPalettePopover(anchorEl, slotIdx, isHl) {
+    const cur = isHl ? this.hlColors[slotIdx] : this.penColors[slotIdx];
+    this.openCustomColorCallbackPopover(anchorEl, cur, (hex) => {
+      if (isHl) this.hlColors[slotIdx] = hex;
+      else this.penColors[slotIdx] = hex;
+      this.renderContextualRightGroup();
+    });
+  }
+
+  openCustomColorCallbackPopover(anchorEl, initialHex, onPick) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Renk Seçici & HEX</div>
+        <div class="color-palette-grid">
+          ${PALETTE_SWATCHES.map((hex) => `<button class="swatch-btn" data-hex="${hex}" style="background:${hex};"></button>`).join('')}
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:12px;">
+          <input type="color" id="custom-color-wheel" value="${initialHex}" style="width:36px;height:32px;border:none;background:none;cursor:pointer;" />
+          <input type="text" id="custom-hex-input" class="form-input" value="${initialHex.toUpperCase()}" style="margin:0;font-family:monospace;font-size:13px;" maxlength="7" />
+        </div>
+      `,
+      265
+    );
+
+    this.popoverContent.querySelectorAll('.swatch-btn').forEach((b) => {
+      b.onclick = () => {
+        onPick(b.dataset.hex);
+        this.closePopover();
+      };
+    });
+
+    const wheel = document.getElementById('custom-color-wheel');
+    const hexInp = document.getElementById('custom-hex-input');
+    wheel.oninput = () => {
+      hexInp.value = wheel.value.toUpperCase();
+      onPick(wheel.value);
+    };
+    hexInp.onchange = () => {
+      const v = hexInp.value.trim();
+      if (/^#[0-9A-Fa-f]{6}$/.test(v)) {
+        wheel.value = v;
+        onPick(v);
+      }
+    };
+  }
+
+  openThicknessPopover(anchorEl, slotIdx, isHl) {
+    const cur = isHl ? this.hlSizes[slotIdx] : this.penSizes[slotIdx];
+    const min = isHl ? 8 : 1;
+    const max = isHl ? 48 : 18;
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Çizgi Kalınlığı: <span id="sz-lbl">${cur}</span> pt</div>
+        <input type="range" id="sz-slider" min="${min}" max="${max}" step="0.4" value="${cur}" style="width:100%;" />
+      `,
+      240
+    );
+    document.getElementById('sz-slider').oninput = (e) => {
+      const val = Number(e.target.value);
+      document.getElementById('sz-lbl').textContent = val;
+      if (isHl) this.hlSizes[slotIdx] = val;
+      else this.penSizes[slotIdx] = val;
+      this.renderContextualRightGroup();
+    };
+  }
+
+  openInDocumentSearchPopover(anchorEl) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Belge İçi Arama</div>
+        <input type="text" id="doc-search-inp" class="form-input" placeholder="Metin veya başlık ara..." style="margin-bottom:8px;" />
+        <div id="doc-search-results" style="max-height:200px;overflow-y:auto;font-size:13px;color:var(--hig-text-secondary);">
+          Aramak istediğiniz kelimeyi yazın.
+        </div>
+      `,
+      290
+    );
+
+    const inp = document.getElementById('doc-search-inp');
+    const resEl = document.getElementById('doc-search-results');
+    setTimeout(() => inp.focus(), 20);
+
+    inp.oninput = () => {
+      const q = inp.value.trim().toLowerCase();
+      if (!q || !this.activeNotebook) {
+        resEl.textContent = 'Aramak istediğiniz kelimeyi yazın.';
+        return;
+      }
+      const hits = [];
+      this.activeNotebook.pages.forEach((p, idx) => {
+        const titleHit = (p.outlineTitle || '').toLowerCase().includes(q);
+        const txtHit = (p.texts || []).find((t) => (t.text || '').toLowerCase().includes(q));
+        if (titleHit || txtHit) {
+          hits.push({ idx, snippet: txtHit ? txtHit.text.slice(0, 48) : p.outlineTitle });
+        }
+      });
+
+      if (!hits.length) {
+        resEl.textContent = 'Eşleşen sonuç bulunamadı.';
+        return;
+      }
+
+      resEl.innerHTML = `<div class="hig-menu-list">${hits.map((h) => `
+        <button class="hig-menu-item" data-jump-hit="${h.idx}">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(h.snippet)}</span>
+          <span style="color:var(--hig-blue);font-size:12px;font-weight:600;">Syf ${h.idx + 1}</span>
+        </button>
+      `).join('')}</div>`;
+
+      resEl.querySelectorAll('[data-jump-hit]').forEach((b) => {
+        b.onclick = () => {
+          this.scrollToPage(Number(b.dataset.jumpHit), true);
+          this.closePopover();
+        };
+      });
+    };
+  }
+
+  openDocumentInfoPopover(anchorEl) {
+    if (!this.activeNotebook) return;
+    const nb = this.activeNotebook;
+    const tplObj = PAPER_TEMPLATES.find((t) => t.id === normalizeTemplateId(nb.pages[this.currentPageIndex]?.template));
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Belge Bilgisi</div>
+        <label class="form-label">Belge Başlığı</label>
+        <input type="text" id="doc-info-title-inp" class="form-input" value="${this.escapeHtml(nb.title)}" style="margin-bottom:10px;" />
+        <div style="font-size:12.5px;color:var(--hig-text-secondary);margin-bottom:10px;display:flex;justify-content:space-between;">
+          <span>Toplam Sayfa: <strong>${nb.pages.length}</strong></span>
+          <span>Kağıt: <strong>${tplObj?.name || 'Beyaz'}</strong></span>
+        </div>
+        <label class="toggle-row">
+          <span>Favorilere Ekle</span>
+          <input type="checkbox" id="doc-info-fav" ${nb.favorite ? 'checked' : ''} />
+        </label>
+        <button class="hig-btn-primary" id="doc-info-save" style="width:100%;margin-top:8px;">Kaydet</button>
+      `,
+      280
+    );
+
+    document.getElementById('doc-info-save').onclick = async () => {
+      const nv = document.getElementById('doc-info-title-inp').value.trim();
+      if (nv) nb.title = nv;
+      nb.favorite = document.getElementById('doc-info-fav').checked;
+      this.updateEditorHeaderState();
+      this.renderTabsBar();
+      await this.saveActiveNotebook();
+      this.closePopover();
+    };
+  }
+
+  renderStickerBadgeDataUrl(st) {
+    const c = document.createElement('canvas');
+    c.width = 320;
+    c.height = 110;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = st.bg;
+    ctx.strokeStyle = st.border;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(8, 8, 304, 94, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '42px sans-serif';
+    ctx.fillText(st.emoji, 26, 69);
+    ctx.fillStyle = st.color;
+    ctx.font = '700 24px -apple-system, sans-serif';
+    ctx.fillText(st.text, 88, 64);
+    return c.toDataURL('image/png');
+  }
+
+  openElementsPopover(anchorEl) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Öğeler (Elements)</div>
+        <div class="option-grid-3">
+          ${BUILTIN_STICKERS.map((st) => `
+            <button class="option-tile" data-builtin-st="${st.id}" style="background:${st.bg};border-color:${st.border};color:${st.color};padding:8px 4px;">
+              <div style="font-size:18px;">${st.emoji}</div>
+              <div style="font-size:10px;margin-top:3px;">${st.name}</div>
+            </button>
+          `).join('')}
+        </div>
+        ${this.customElements.length ? `
+          <div class="popover-title" style="margin-top:10px;">Koleksiyonunuz</div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-height:140px;overflow-y:auto;">
+            ${this.customElements.map((el) => `
+              <button class="option-tile" data-custom-el="${el.id}" style="padding:4px;">
+                <img src="${el.dataUrl}" style="width:48px;height:48px;object-fit:contain;" />
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+      `,
+      300
+    );
+
+    this.popoverContent.querySelectorAll('[data-builtin-st]').forEach((btn) => {
+      btn.onclick = () => {
+        const st = BUILTIN_STICKERS.find((s) => s.id === btn.dataset.builtinSt);
+        if (st) {
+          const idx = this.currentPageIndex;
+          const page = this.getPage(idx);
+          this.pushUndoSnapshot(idx);
+          page.images.push({ id: uid('img'), src: this.renderStickerBadgeDataUrl(st), x: 200, y: 180, w: 190, h: 66 });
+          this.selectToolProgrammatically('lasso');
+          this.pageViews.forEach((_, i) => this.renderPageDomOverlays(i));
+          this.scheduleSave();
+        }
+        this.closePopover();
+      };
+    });
+
+    this.popoverContent.querySelectorAll('[data-custom-el]').forEach((btn) => {
+      btn.onclick = () => {
+        const el = this.customElements.find((c) => c.id === btn.dataset.customEl);
+        if (el) {
+          const idx = this.currentPageIndex;
+          const page = this.getPage(idx);
+          this.pushUndoSnapshot(idx);
+          page.images.push({ id: uid('img'), src: el.dataUrl, x: 180, y: 200, w: 180, h: 140 });
+          this.selectToolProgrammatically('lasso');
+          this.pageViews.forEach((_, i) => this.renderPageDomOverlays(i));
+          this.scheduleSave();
+        }
+        this.closePopover();
+      };
+    });
+  }
+
+  openAddPagePopover(anchorEl) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Sayfa Ekle</div>
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" id="pop-add-same"><span>Mevcut Şablonla Ekle</span></button>
+          ${PAPER_TEMPLATES.map((t) => `<button class="hig-menu-item" data-add-tpl="${t.id}"><span>${t.name}</span></button>`).join('')}
+          <button class="hig-menu-item" id="pop-add-pdf"><span>PDF Belgesi Ekle...</span></button>
+        </div>
+      `,
+      245
+    );
+
+    document.getElementById('pop-add-same').onclick = () => {
+      this.addBlankPageAfterCurrent();
+      this.closePopover();
+    };
+    document.getElementById('pop-add-pdf').onclick = () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-pdf-input');
+      inp.dataset.mode = 'append-pages';
+      inp.value = '';
+      inp.click();
+    };
+    this.popoverContent.querySelectorAll('[data-add-tpl]').forEach((btn) => {
+      btn.onclick = () => {
+        this.addBlankPageAfterCurrent(btn.dataset.addTpl);
+        this.closePopover();
+      };
+    });
+  }
+
+  async addBlankPageAfterCurrent(overrideTemplate = null) {
+    if (!this.activeNotebook) return;
+    const cur = this.getPage(this.currentPageIndex);
+    const insertIdx = this.currentPageIndex + 1;
+    const newPage = {
+      id: uid('page'),
+      template: normalizeTemplateId(overrideTemplate || cur?.template || this.activeNotebook.defaultTemplate || 'squared'),
+      paperColor: 'white',
+      orientation: cur?.orientation || this.activeNotebook.defaultOrientation || 'portrait',
+      bookmarked: false,
+      outlineTitle: `Sayfa ${insertIdx + 1}`,
+      pdfBgDataUrl: null,
+      strokes: [],
+      shapes: [],
+      tapes: [],
+      texts: [],
+      images: []
+    };
+    this.activeNotebook.pages.splice(insertIdx, 0, newPage);
+    await this.saveActiveNotebook();
+    await this.renderAllPages();
+    this.scrollToPage(insertIdx, true);
+  }
+
+  openExportPopover(anchorEl) {
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Dışa Aktarma Seçenekleri</div>
+        <label class="toggle-row">
+          <span>Mürekkep & Şekilleri Dahil Et</span>
+          <input type="checkbox" id="exp-opt-ink" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Yalnızca Görünür Katmanlar</span>
+          <input type="checkbox" id="exp-opt-layers" checked />
+        </label>
+        <label class="toggle-row" style="margin-bottom:6px;">
+          <span>Çalışma Bantlarını Dahil Et</span>
+          <input type="checkbox" id="exp-opt-tapes" checked />
+        </label>
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" id="exp-full-pdf"><span>PDF Olarak Dışa Aktar</span></button>
+          <button class="hig-menu-item" id="exp-cur-png"><span>Görüntü (PNG) Olarak İndir</span></button>
+          <button class="hig-menu-item" id="exp-cur-jpg"><span>Görüntü (JPEG) Olarak İndir</span></button>
+          <button class="hig-menu-item" id="exp-gn-doc"><span>Goodnotes Belgesi (.goodnotes)</span></button>
+        </div>
+      `,
+      290
+    );
+
+    const readOpts = () => ({
+      includeInk: document.getElementById('exp-opt-ink').checked,
+      visibleLayersOnly: document.getElementById('exp-opt-layers').checked,
+      includeTapes: document.getElementById('exp-opt-tapes').checked
+    });
+
+    document.getElementById('exp-full-pdf').onclick = async () => {
+      const opts = readOpts();
+      this.closePopover();
+      if (!this.activeNotebook) return;
+      this.showToast('PDF hazırlanıyor...');
+      const blob = await exportNotebookToPdfBlob(this.activeNotebook, (c, t) => {
+        this.showToast(`PDF dışa aktarılıyor: ${c} / ${t}`);
+      }, opts);
+      this.downloadBlob(blob, `${this.activeNotebook.title}.pdf`);
+      this.showToast('PDF indirildi');
+    };
+
+    document.getElementById('exp-cur-png').onclick = async () => {
+      const opts = readOpts();
+      this.closePopover();
+      const page = this.getPage(this.currentPageIndex);
+      if (!page) return;
+      const { canvas } = await renderFullPageToCanvas(page, 2, opts);
+      canvas.toBlob((blob) => {
+        if (blob) this.downloadBlob(blob, `${this.activeNotebook.title}-Sayfa-${this.currentPageIndex + 1}.png`);
+      }, 'image/png');
+    };
+
+    document.getElementById('exp-cur-jpg').onclick = async () => {
+      const opts = readOpts();
+      this.closePopover();
+      const page = this.getPage(this.currentPageIndex);
+      if (!page) return;
+      const { canvas } = await renderFullPageToCanvas(page, 2, opts);
+      canvas.toBlob((blob) => {
+        if (blob) this.downloadBlob(blob, `${this.activeNotebook.title}-Sayfa-${this.currentPageIndex + 1}.jpg`);
+      }, 'image/jpeg', 0.92);
+    };
+
+    document.getElementById('exp-gn-doc').onclick = () => {
+      this.closePopover();
+      if (!this.activeNotebook) return;
+      const blob = new Blob([JSON.stringify(this.activeNotebook)], { type: 'application/json' });
+      this.downloadBlob(blob, `${this.activeNotebook.title}.goodnotes.json`);
+      this.showToast('Goodnotes paketi indirildi');
+    };
+  }
+
+  openMorePagePopover(anchorEl) {
+    const idx = this.currentPageIndex;
+    const page = this.getPage(idx);
+    if (!page) return;
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Şablon Değiştir (Sayfa ${idx + 1})</div>
+        <div class="option-grid-3">
+          ${PAPER_TEMPLATES.map((t) => `
+            <button class="option-tile ${normalizeTemplateId(page.template) === t.id ? 'active' : ''}" data-set-tpl="${t.id}">
+              ${t.name}
+            </button>
+          `).join('')}
+        </div>
+        <div class="popover-title">Görünüm Düzeni</div>
+        <div class="option-grid-3">
+          <button class="option-tile ${this.pageLayoutMode === 'vertical' ? 'active' : ''}" data-layout-m="vertical">Dikey</button>
+          <button class="option-tile ${this.pageLayoutMode === 'horizontal' ? 'active' : ''}" data-layout-m="horizontal">Yatay</button>
+          <button class="option-tile ${this.pageLayoutMode === 'two-page' ? 'active' : ''}" data-layout-m="two-page">Çift Sayfa</button>
+        </div>
+        <div class="hig-menu-list">
+          <button class="hig-menu-item" id="btn-custom-tpl-up"><span>Özel Şablon İçe Aktar...</span></button>
+          <button class="hig-menu-item" id="btn-add-page-before"><span>Öncesine Sayfa Ekle</span></button>
+          <button class="hig-menu-item" id="btn-page-comments"><span>Yorumlar & İş Birliği (${(page.comments || []).length})</span></button>
+          <button class="hig-menu-item" id="btn-zoom-100"><span>Yakınlaştırmayı Sıfırla (%100)</span></button>
+          <button class="hig-menu-item" id="btn-toggle-orient"><span>Sayfayı Döndür (Dikey/Yatay)</span></button>
+          <button class="hig-menu-item" id="btn-set-outline"><span>Çok Düzeyli İçindekilere Ekle</span></button>
+          <button class="hig-menu-item" id="btn-open-audio-list"><span>Ses Notları & Transkript</span></button>
+          <button class="hig-menu-item" id="btn-dup-page"><span>Sayfayı Çoğalt</span></button>
+          <button class="hig-menu-item danger" id="btn-del-page"><span>Sayfayı Sil</span></button>
+        </div>
+      `,
+      295
+    );
+
+    this.popoverContent.querySelectorAll('[data-layout-m]').forEach((b) => {
+      b.onclick = () => {
+        this.pageLayoutMode = b.dataset.layoutM;
+        this.pagesStack.classList.toggle('horizontal-mode', this.pageLayoutMode === 'horizontal');
+        this.pagesStack.classList.toggle('two-page-mode', this.pageLayoutMode === 'two-page');
+        this.openMorePagePopover(anchorEl);
+      };
+    });
+
+    document.getElementById('btn-custom-tpl-up').onclick = () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-custom-tpl-input');
+      inp.value = '';
+      inp.click();
+    };
+
+    document.getElementById('btn-add-page-before').onclick = async () => {
+      this.closePopover();
+      const newPage = {
+        id: uid('page'),
+        template: normalizeTemplateId(page.template),
+        paperColor: 'white',
+        orientation: page.orientation || 'portrait',
+        strokes: [],
+        shapes: [],
+        tapes: [],
+        texts: [],
+        images: []
+      };
+      this.activeNotebook.pages.splice(idx, 0, newPage);
+      await this.saveActiveNotebook();
+      await this.renderAllPages();
+      this.scrollToPage(idx, true);
+    };
+
+    document.getElementById('btn-page-comments').onclick = () => {
+      page.comments = page.comments || [];
+      this.openAnchoredPopover(
+        anchorEl,
+        `
+          <div class="popover-title">Sayfa ${idx + 1} Yorumları</div>
+          <div style="max-height:150px;overflow-y:auto;margin-bottom:8px;font-size:12.5px;">
+            ${page.comments.length === 0 ? '<div style="color:var(--hig-text-secondary);">Henüz yorum yok.</div>' : page.comments.map((c) => `
+              <div style="padding:6px;border-bottom:0.5px solid var(--hig-separator);">
+                <strong>${this.escapeHtml(c.author)}</strong> • <span style="color:var(--hig-text-secondary);font-size:11px;">${c.time}</span>
+                <div>${this.escapeHtml(c.text)}</div>
+              </div>
+            `).join('')}
+          </div>
+          <input type="text" id="new-comment-inp" class="form-input" placeholder="Yorum veya değişiklik notu ekle..." style="margin-bottom:6px;" />
+          <button class="hig-btn-primary" id="btn-post-comment" style="width:100%;font-size:13px;">Gönder</button>
+        `,
+        280
+      );
+      document.getElementById('btn-post-comment').onclick = () => {
+        const val = document.getElementById('new-comment-inp').value.trim();
+        if (!val) return;
+        page.comments.push({ author: 'Siz', text: val, time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) });
+        this.scheduleSave();
+        document.getElementById('btn-page-comments')?.click();
+        this.closePopover();
+        this.showToast('Yorum kaydedildi');
+      };
+    };
+
+    this.popoverContent.querySelectorAll('[data-set-tpl]').forEach((btn) => {
+      btn.onclick = async () => {
+        page.template = btn.dataset.setTpl;
+        page.paperColor = 'white';
+        page.pdfBgDataUrl = null;
+        await this.renderSinglePageFull(idx);
+        this.scheduleSave();
+        this.openMorePagePopover(anchorEl);
+      };
+    });
+
+    document.getElementById('btn-zoom-100').onclick = () => {
+      this.zoomLevel = 1.0;
+      this.updateAllPageSizesOnZoom();
+      this.closePopover();
+    };
+
+    document.getElementById('btn-toggle-orient').onclick = async () => {
+      page.orientation = page.orientation === 'landscape' ? 'portrait' : 'landscape';
+      await this.renderSinglePageFull(idx);
+      this.scheduleSave();
+      this.closePopover();
+    };
+
+    document.getElementById('btn-set-outline').onclick = () => {
+      this.closePopover();
+      const title = prompt('İçindekiler Başlığı:', page.outlineTitle || `Sayfa ${idx + 1}`);
+      if (title !== null) {
+        page.outlineTitle = title.trim();
+        const lvl = prompt('Başlık Düzeyi (0 = Ana Başlık, 1 = Alt Başlık, 2 = Alt-Alt Başlık):', String(page.outlineLevel || 0));
+        page.outlineLevel = Math.max(0, Math.min(2, Number(lvl) || 0));
+        this.scheduleSave();
+      }
+    };
+
+    document.getElementById('btn-open-audio-list').onclick = () => {
+      this.openAudioRecordingsPopover(anchorEl);
+    };
+
+    document.getElementById('btn-dup-page').onclick = async () => {
+      this.closePopover();
+      const copy = structuredClone(page);
+      copy.id = uid('page');
+      this.activeNotebook.pages.splice(idx + 1, 0, copy);
+      await this.saveActiveNotebook();
+      await this.renderAllPages();
+      this.scrollToPage(idx + 1, true);
+    };
+
+    document.getElementById('btn-del-page').onclick = async () => {
+      this.closePopover();
+      if (this.activeNotebook.pages.length <= 1) {
+        this.showToast('Belgede en az 1 sayfa olmalıdır');
+        return;
+      }
+      this.activeNotebook.pages.splice(idx, 1);
+      this.currentPageIndex = Math.max(0, idx - 1);
+      await this.saveActiveNotebook();
+      await this.renderAllPages();
+      this.scrollToPage(this.currentPageIndex, false);
+    };
+  }
+
+  // ==================== PAGES OVERVIEW MODAL ====================
+  async openPagesOverviewModal(tab = 'thumbs') {
+    document.getElementById('pages-overview-modal').classList.remove('hidden');
+    document.querySelectorAll('[data-pages-tab]').forEach((b) => b.classList.toggle('active', b.dataset.pagesTab === tab));
+    await this.renderPagesOverviewTab(tab);
+  }
+
+  async renderPagesOverviewTab(tab) {
+    const body = document.getElementById('pages-overview-body');
+    if (!this.activeNotebook) return;
+    body.innerHTML = '<p style="text-align:center;color:var(--hig-text-secondary);">Yükleniyor...</p>';
+
+    const pages = this.activeNotebook.pages;
+    if (tab === 'outlines') {
+      body.innerHTML = `
+        <div class="hig-menu-list">
+          ${pages.map((p, idx) => `
+            <button class="hig-menu-item" data-jump-idx="${idx}" style="padding-left:${10 + (p.outlineLevel || 0) * 22}px;">
+              <span>${(p.outlineLevel || 0) > 0 ? '↳ ' : '▾ '}${this.escapeHtml(p.outlineTitle || `Sayfa ${idx + 1}`)}</span>
+              <span style="color:var(--hig-text-secondary);font-size:13px;">Sayfa ${idx + 1}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    } else {
+      const filtered = tab === 'bookmarks'
+        ? pages.map((p, idx) => ({ p, idx })).filter((x) => x.p.bookmarked)
+        : pages.map((p, idx) => ({ p, idx }));
+
+      if (!filtered.length) {
+        body.innerHTML = `<p style="text-align:center;color:var(--hig-text-secondary);">Yer imli sayfa bulunmuyor.</p>`;
+        return;
+      }
+
+      const grid = document.createElement('div');
+      grid.className = 'thumbnails-grid';
+      for (const { p, idx } of filtered) {
+        const { canvas } = await renderFullPageToCanvas(p, 0.34);
+        const card = document.createElement('div');
+        card.className = `thumb-card ${idx === this.currentPageIndex ? 'current' : ''}`;
+        card.innerHTML = `
+          <img src="${canvas.toDataURL('image/jpeg', 0.8)}" data-jump-idx="${idx}" />
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+            <span data-jump-idx="${idx}" style="font-size:12px;font-weight:600;">${p.bookmarkName || `Sayfa ${idx + 1}`}</span>
+            <div style="display:flex;gap:3px;">
+              ${idx > 0 ? `<button class="tb-mini-pill" data-move-pg="${idx}:-1" title="Öne Taşı">←</button>` : ''}
+              ${idx < pages.length - 1 ? `<button class="tb-mini-pill" data-move-pg="${idx}:1" title="Arkaya Taşı">→</button>` : ''}
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+      body.innerHTML = '';
+      body.appendChild(grid);
+
+      body.querySelectorAll('[data-move-pg]').forEach((mb) => {
+        mb.onclick = async (ev) => {
+          ev.stopPropagation();
+          const [fromStr, deltaStr] = mb.dataset.movePg.split(':');
+          const from = Number(fromStr), to = from + Number(deltaStr);
+          const [moved] = pages.splice(from, 1);
+          pages.splice(to, 0, moved);
+          this.currentPageIndex = to;
+          await this.saveActiveNotebook();
+          await this.renderAllPages();
+          this.renderPagesOverviewTab(tab);
+        };
+      });
+    }
+
+    body.querySelectorAll('[data-jump-idx]').forEach((el) => {
+      el.onclick = () => {
+        const target = Number(el.dataset.jumpIdx);
+        document.getElementById('pages-overview-modal').classList.add('hidden');
+        this.scrollToPage(target, true);
+      };
+    });
+  }
+
+  // ==================== APPLE PENCIL, FINGER PAN, STUDY TAPE & LASSO INTERACTION ====================
+  tryToggleTapeAt(pageIndex, x, y) {
+    const page = this.getPage(pageIndex);
+    if (!page?.tapes?.length) return false;
+    for (let i = page.tapes.length - 1; i >= 0; i--) {
+      if (hitTestTape(page.tapes[i], x, y)) {
+        page.tapes[i].revealed = !page.tapes[i].revealed;
+        this.redrawPageInk(pageIndex);
+        this.scheduleSave();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bindSinglePageCanvasEvents(view) {
+    const ic = view.interCanvas;
+
+    const toPageCoords = (clientX, clientY) => {
+      const page = this.getPage(view.pageIndex);
+      const dim = getPageDimensions(page?.orientation || 'portrait');
+      const rect = ic.getBoundingClientRect();
+      return {
+        x: ((clientX - rect.left) / rect.width) * dim.width,
+        y: ((clientY - rect.top) / rect.height) * dim.height
+      };
+    };
+
+    ic.addEventListener('pointerdown', (e) => {
+      this.closePopover();
+      const pageIndex = view.pageIndex;
+      if (this.currentPageIndex !== pageIndex) {
+        this.currentPageIndex = pageIndex;
+        this.updateEditorHeaderState();
+        this.attachZoomTargetToCurrentPage();
+      }
+
+      const pt = toPageCoords(e.clientX, e.clientY);
+      this.pointerDownPos = { clientX: e.clientX, clientY: e.clientY, pt };
+      const isTouch = e.pointerType === 'touch';
+
+      // iPad Standard: Finger ('touch') ALWAYS pans & pinches (never accidentally draws!); Reading Mode also pans
+      if (this.readOnly || (isTouch && this.applePencilOnly)) {
+        ic.setPointerCapture(e.pointerId);
+        this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, prevX: e.clientX, prevY: e.clientY, pt });
+        if (this.touchPointers.size === 1) {
+          this.gestureStartTime = Date.now();
+          this.gestureMoved = false;
+          this.gestureMaxFingers = 1;
+        } else {
+          this.gestureMaxFingers = Math.max(this.gestureMaxFingers, this.touchPointers.size);
+          if (this.touchPointers.size === 2) {
+            const pts = Array.from(this.touchPointers.values());
+            this.gestureStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            this.gestureStartZoom = this.zoomLevel;
+          }
+        }
+        return;
+      }
+
+      e.preventDefault();
+      ic.setPointerCapture(e.pointerId);
+
+      // Audio playback stroke timestamp seek
+      if (this.audioRecorder.activeRecording && !this.audioRecorder.audioEl.paused) {
+        const hitStroke = this.findTimestampedStrokeNear(pageIndex, pt.x, pt.y);
+        if (hitStroke && typeof hitStroke.audioOffsetMs === 'number') {
+          this.audioRecorder.seekToMs(hitStroke.audioOffsetMs);
+          this.showToast(`Ses ${formatDuration(hitStroke.audioOffsetMs)} anına sarıldı`);
+          return;
+        }
+      }
+
+      // Text Box Tool
+      if (this.activeTool === 'text') {
+        const page = this.getPage(pageIndex);
+        if (!page) return;
+        this.pushUndoSnapshot(pageIndex);
+        page.texts.push({
+          id: uid('txt'),
+          x: Math.max(20, Math.min(pt.x, 520)),
+          y: Math.max(20, pt.y - 12),
+          width: 260,
+          text: 'Metin',
+          fontSize: this.textSize,
+          fontFamily: this.textFont,
+          fontWeight: '400',
+          fontStyle: 'normal',
+          align: this.textAlign,
+          color: this.textColor,
+          bgColor: 'transparent',
+          borderColor: 'transparent'
+        });
+        this.renderPageDomOverlays(pageIndex);
+        setTimeout(() => {
+          const boxes = view.domOverlay.querySelectorAll('.canvas-text-item');
+          const lastBox = boxes[boxes.length - 1];
+          if (lastBox) {
+            lastBox.focus();
+            document.execCommand('selectAll', false, null);
+          }
+        }, 20);
+        return;
+      }
+
+      // Lasso Tool
+      if (this.activeTool === 'lasso') {
+        if (this.selection?.bounds && this.selectionPageIndex === pageIndex) {
+          const b = this.selection.bounds;
+          if (Math.hypot(pt.x - (b.x + b.w), pt.y - (b.y + b.h)) <= 18) {
+            this.pushUndoSnapshot(pageIndex);
+            this.lassoDragMode = 'resize';
+            this.lassoDragStart = { x: pt.x, y: pt.y };
+            this.isDrawing = true;
+            this.drawingPageIndex = pageIndex;
+            this.activePointerId = e.pointerId;
+            return;
+          }
+          if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) {
+            // Tapping inside selection toggles/shows the 7-action capsule; dragging moves it!
+            this.lassoPill.classList.remove('hidden');
+            this.pushUndoSnapshot(pageIndex);
+            this.lassoDragMode = 'move';
+            this.lassoDragStart = { x: pt.x, y: pt.y };
+            this.isDrawing = true;
+            this.drawingPageIndex = pageIndex;
+            this.activePointerId = e.pointerId;
+            return;
+          }
+        }
+        this.clearSelection();
+        this.selectionPageIndex = pageIndex;
+        this.lassoPoints = [pt];
+        this.isDrawing = true;
+        this.drawingPageIndex = pageIndex;
+        this.activePointerId = e.pointerId;
+        return;
+      }
+
+      // Study Tape Tool
+      if (this.activeTool === 'tape') {
+        this.isDrawing = true;
+        this.drawingPageIndex = pageIndex;
+        this.activePointerId = e.pointerId;
+        const style = TAPE_STYLES[this.activeTapeStyleIdx] || TAPE_STYLES[0];
+        this.currentTape = {
+          id: uid('tape'),
+          color: style.color,
+          pattern: style.pattern,
+          size: this.tapeSizes[this.activeTapeSizeIdx],
+          revealed: false,
+          points: [pt]
+        };
+        return;
+      }
+
+      // Laser Pointer Tool
+      if (this.activeTool === 'laser') {
+        this.isDrawing = true;
+        this.drawingPageIndex = pageIndex;
+        this.laserPageIndex = pageIndex;
+        this.activePointerId = e.pointerId;
+        if (this.laserMode === 'dot') this.laserDot = pt;
+        else this.laserTrails.push({ points: [pt], releasedAt: null });
+        this.startLaserLoop();
+        return;
+      }
+
+      // Eraser Tool
+      if (this.activeTool === 'eraser') {
+        this.pushUndoSnapshot(pageIndex);
+        this.isDrawing = true;
+        this.drawingPageIndex = pageIndex;
+        this.activePointerId = e.pointerId;
+        this.eraseAtPoint(pageIndex, pt.x, pt.y);
+        return;
+      }
+
+      // Pen / Highlighter / Shape
+      const pageForLayer = this.getPage(pageIndex);
+      if (this.isActiveLayerLocked && this.isActiveLayerLocked(pageForLayer)) {
+        this.showToast('Aktif katman kilitli veya gizli');
+        return;
+      }
+      const startSnap = snapPointToRuler(pt, this.ruler);
+      const startPt = startSnap.pt;
+      this.pushUndoSnapshot(pageIndex);
+      this.isDrawing = true;
+      this.drawingPageIndex = pageIndex;
+      this.activePointerId = e.pointerId;
+      const pressure = e.pointerType === 'pen' ? (e.pressure || 0.5) : 0.5;
+      this.currentStroke = {
+        id: uid('stk'),
+        layerId: pageForLayer?.activeLayerId || 'layer-default',
+        tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
+        overInk: this.activeTool === 'highlighter' ? !!this.hlOverInk : false,
+        penType: this.penType,
+        color: this.getActiveColor(),
+        size: this.getActiveSize(),
+        opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
+        audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
+        audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),
+        points: [{ x: startPt.x, y: startPt.y, p: pressure }]
+      };
+      this.lastMovePt = startPt;
+      this.redrawPageInteraction(pageIndex);
+    });
+
+    ic.addEventListener('pointermove', (e) => {
+      const pageIndex = view.pageIndex;
+
+      if (this.touchPointers.has(e.pointerId)) {
+        const rec = this.touchPointers.get(e.pointerId);
+        const dx = e.clientX - rec.prevX;
+        const dy = e.clientY - rec.prevY;
+        if (Math.hypot(e.clientX - rec.x, e.clientY - rec.y) > 8) this.gestureMoved = true;
+        rec.prevX = e.clientX;
+        rec.prevY = e.clientY;
+
+        if (this.touchPointers.size === 1) {
+          this.viewport.scrollLeft -= dx;
+          if (!this.readOnly && dy < 0 && this.isViewportAtBottom()) {
+            this.updatePullVisual(this.pullDistance + Math.abs(dy) * 0.85);
+          } else if (this.pullDistance > 0 && dy > 0) {
+            this.updatePullVisual(Math.max(0, this.pullDistance - dy));
+          } else {
+            this.viewport.scrollTop -= dy;
+          }
+        } else if (this.touchPointers.size === 2 && this.gestureStartDist > 20) {
+          const pts = Array.from(this.touchPointers.values());
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          this.zoomLevel = Math.min(2.6, Math.max(0.5, this.gestureStartZoom * (dist / this.gestureStartDist)));
+          this.updateAllPageSizesOnZoom();
+        }
+        return;
+      }
+
+      if (!this.isDrawing || e.pointerId !== this.activePointerId || this.drawingPageIndex !== pageIndex) return;
+      e.preventDefault();
+
+      const rawEvents = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      const events = rawEvents.length > 0 ? rawEvents : [e];
+
+      for (const ev of events) {
+        const pt = toPageCoords(ev.clientX, ev.clientY);
+
+        if (this.activeTool === 'lasso') {
+          if (this.lassoDragMode === 'move' && this.lassoDragStart) {
+            const dx = pt.x - this.lassoDragStart.x;
+            const dy = pt.y - this.lassoDragStart.y;
+            this.lassoDragStart = { x: pt.x, y: pt.y };
+            this.translateSelection(dx, dy);
+          } else if (this.lassoDragMode === 'resize') {
+            this.scaleSelectionTo(pt.x, pt.y);
+          } else {
+            this.lassoPoints.push(pt);
+          }
+          this.redrawPageInteraction(pageIndex);
+          continue;
+        }
+
+        if (this.activeTool === 'tape' && this.currentTape) {
+          if (this.straightTape) {
+            this.currentTape.points = [this.currentTape.points[0], pt];
+          } else {
+            this.currentTape.points.push(pt);
+          }
+          this.redrawPageInteraction(pageIndex);
+          continue;
+        }
+
+        if (this.activeTool === 'laser') {
+          if (this.laserMode === 'dot') this.laserDot = pt;
+          else {
+            const activeTrail = this.laserTrails[this.laserTrails.length - 1];
+            if (activeTrail) activeTrail.points.push(pt);
+          }
+          continue;
+        }
+
+        if (this.activeTool === 'eraser') {
+          this.eraseAtPoint(pageIndex, pt.x, pt.y);
+          continue;
+        }
+
+        if (this.currentStroke) {
+          const pressure = ev.pointerType === 'pen' ? (ev.pressure || 0.5) : 0.5;
+          const rulerRes = snapPointToRuler(pt, this.ruler);
+          let nextPt = { x: rulerRes.pt.x, y: rulerRes.pt.y, p: pressure };
+          if (!rulerRes.snapped) {
+            const prevPt = this.currentStroke.points[this.currentStroke.points.length - 1];
+            nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0.32);
+          } else {
+            const badge = document.getElementById('ruler-angle-badge');
+            if (badge && rulerRes.cmValue !== null) badge.textContent = `${Math.round(this.ruler.angleDeg)}° • ${rulerRes.cmValue} cm`;
+          }
+          this.currentStroke.points.push(nextPt);
+
+          if (this.holdToShape && !rulerRes.snapped && this.activeTool !== 'shape') {
+            if (!this.lastMovePt || Math.hypot(pt.x - this.lastMovePt.x, pt.y - this.lastMovePt.y) > 3.2) {
+              this.lastMovePt = pt;
+              clearTimeout(this.holdTimer);
+              this.holdTimer = setTimeout(() => this.tryHoldSnapCurrentStroke(pageIndex), 420);
+            }
+          }
+        }
+      }
+
+      if (this.currentStroke) this.redrawPageInteraction(pageIndex);
+    });
+
+    const finishPointer = (e) => {
+      const pageIndex = view.pageIndex;
+
+      if (this.touchPointers.has(e.pointerId)) {
+        const rec = this.touchPointers.get(e.pointerId);
+        this.touchPointers.delete(e.pointerId);
+
+        if (this.touchPointers.size === 0) {
+          if (this.pullDistance >= PULL_THRESHOLD_PX) {
+            this.triggerPulledNewPage();
+            return;
+          }
+          if (this.pullDistance > 0) this.updatePullVisual(0);
+
+          if (!this.gestureMoved && (Date.now() - this.gestureStartTime) < 320) {
+            if (this.gestureMaxFingers === 1 && rec?.pt) {
+              // Single finger tap on Study Tape reveals/hides it!
+              this.tryToggleTapeAt(pageIndex, rec.pt.x, rec.pt.y);
+            } else if (this.gestureMaxFingers === 2) {
+              this.undo();
+            } else if (this.gestureMaxFingers === 3) {
+              this.redo();
+            }
+          }
+        }
+        return;
+      }
+
+      if (!this.isDrawing || e.pointerId !== this.activePointerId || this.drawingPageIndex !== pageIndex) return;
+      clearTimeout(this.holdTimer);
+      this.isDrawing = false;
+      this.activePointerId = null;
+
+      const page = this.getPage(pageIndex);
+      if (!page) return;
+      const movedPx = this.pointerDownPos ? Math.hypot(e.clientX - this.pointerDownPos.clientX, e.clientY - this.pointerDownPos.clientY) : 99;
+
+      // Study Tape: quick tap toggles existing tape; drag creates new tape strip!
+      if (this.activeTool === 'tape') {
+        if (movedPx < 8 && this.pointerDownPos?.pt) {
+          this.currentTape = null;
+          this.tryToggleTapeAt(pageIndex, this.pointerDownPos.pt.x, this.pointerDownPos.pt.y);
+          this.redrawPageInteraction(pageIndex);
+          return;
+        }
+        if (this.currentTape && this.currentTape.points.length >= 2) {
+          this.pushUndoSnapshot(pageIndex);
+          page.tapes.push(this.currentTape);
+          this.currentTape = null;
+          this.redrawPageInk(pageIndex);
+          this.scheduleSave();
+        }
+        return;
+      }
+
+      // Even with Pen/Highlighter selected, tapping an existing Study Tape without dragging reveals/covers it!
+      if (movedPx < 5 && this.pointerDownPos?.pt && this.tryToggleTapeAt(pageIndex, this.pointerDownPos.pt.x, this.pointerDownPos.pt.y)) {
+        this.currentStroke = null;
+        this.redrawPageInteraction(pageIndex);
+        return;
+      }
+
+      if (this.activeTool === 'lasso') {
+        if (this.lassoDragMode) {
+          this.lassoDragMode = null;
+          this.lassoDragStart = null;
+          this.redrawPageInk(pageIndex);
+          this.renderPageDomOverlays(pageIndex);
+          this.scheduleSave();
+        } else {
+          this.finalizeLassoSelection(pageIndex);
+        }
+        return;
+      }
+
+      if (this.activeTool === 'laser') {
+        this.laserDot = null;
+        const activeTrail = this.laserTrails[this.laserTrails.length - 1];
+        if (activeTrail) activeTrail.releasedAt = performance.now();
+        return;
+      }
+
+      if (this.activeTool === 'eraser') {
+        this.scheduleSave();
+        return;
+      }
+
+      if (this.currentStroke) {
+        // Scribble-to-Erase (Karalayınca Sil)
+        if (this.activeTool === 'pen' && this.scribbleToErase) {
+          const scribble = detectScribbleGesture(this.currentStroke.points);
+          if (scribble && applyScribbleErase(page, scribble)) {
+            this.currentStroke = null;
+            this.redrawPageInk(pageIndex);
+            this.scheduleSave();
+            this.showToast('Karalanan yazı silindi');
+            return;
+          }
+        }
+
+        if (this.activeTool === 'highlighter' && this.straightHighlighter && this.currentStroke.points.length >= 2) {
+          const p0 = this.currentStroke.points[0];
+          const pN = this.currentStroke.points[this.currentStroke.points.length - 1];
+          const snapY = Math.abs(pN.y - p0.y) < 24 ? p0.y : pN.y;
+          this.currentStroke.points = [p0, { x: pN.x, y: snapY, p: 0.5 }];
+        }
+
+        if (this.activeTool === 'shape') {
+          const snapped = recognizeShape(this.currentStroke.points, {
+            color: this.currentStroke.color,
+            size: this.currentStroke.size,
+            fillShape: this.shapeFill,
+            arrowMode: this.shapeArrow,
+            forceShape: true
+          });
+          if (snapped) {
+            page.shapes.push(snapped);
+            this.currentStroke = null;
+            this.redrawPageInk(pageIndex);
+            this.scheduleSave();
+            return;
+          }
+        }
+
+        page.strokes.push(this.currentStroke);
+        this.currentStroke = null;
+        this.redrawPageInk(pageIndex);
+        this.scheduleSave();
+      }
+    };
+
+    ic.addEventListener('pointerup', finishPointer);
+    ic.addEventListener('pointercancel', finishPointer);
+  }
+
+  tryHoldSnapCurrentStroke(pageIndex) {
+    if (!this.isDrawing || !this.currentStroke || this.currentStroke.points.length < 8) return;
+    const snapped = recognizeShape(this.currentStroke.points, {
+      color: this.currentStroke.color,
+      size: this.currentStroke.size,
+      fillShape: this.shapeFill,
+      arrowMode: false,
+      forceShape: false
+    });
+    if (snapped) {
+      const page = this.getPage(pageIndex);
+      if (!page) return;
+      page.shapes.push(snapped);
+      this.currentStroke = null;
+      this.isDrawing = false;
+      this.redrawPageInk(pageIndex);
+      this.scheduleSave();
+    }
+  }
+
+  eraseAtPoint(pageIndex, x, y) {
+    const page = this.getPage(pageIndex);
+    if (!page) return;
+    let changed = false;
+    const r = this.eraserSizes[this.activeEraserSizeIdx] || 18;
+
+    if (this.eraserType === 'stroke') {
+      const before = page.strokes.length;
+      page.strokes = page.strokes.filter((s) => {
+        if (this.eraseHighlighterOnly && s.tool !== 'highlighter') return true;
+        return !s.points.some((p) => Math.hypot(p.x - x, p.y - y) <= r + (s.size || 3) * 0.5);
+      });
+      if (page.strokes.length !== before) changed = true;
+    } else {
+      const nextStrokes = [];
+      for (const s of page.strokes) {
+        if (this.eraseHighlighterOnly && s.tool !== 'highlighter') {
+          nextStrokes.push(s);
+          continue;
+        }
+        const res = splitStrokeByCircle(s, x, y, r);
+        if (res.hit) changed = true;
+        nextStrokes.push(...res.strokes);
+      }
+      page.strokes = nextStrokes;
+    }
+
+    if (!this.eraseHighlighterOnly) {
+      if (page.shapes?.length) {
+        const beforeSh = page.shapes.length;
+        page.shapes = page.shapes.filter((sh) => !hitTestShape(sh, x, y, r));
+        if (page.shapes.length !== beforeSh) changed = true;
+      }
+      if (page.tapes?.length) {
+        const beforeTp = page.tapes.length;
+        page.tapes = page.tapes.filter((tp) => !hitTestTape(tp, x, y, r * 0.6));
+        if (page.tapes.length !== beforeTp) changed = true;
+      }
+    }
+
+    if (changed) this.redrawPageInk(pageIndex);
+  }
+
+  startLaserLoop() {
+    if (this.laserAnimFrame) return;
+    const tick = () => {
+      const now = performance.now();
+      this.laserTrails = this.laserTrails.filter((t) => !t.releasedAt || (now - t.releasedAt) < 1350);
+      this.redrawPageInteraction(this.laserPageIndex);
+      if (this.laserTrails.length > 0 || this.laserDot) {
+        this.laserAnimFrame = requestAnimationFrame(tick);
+      } else {
+        this.laserAnimFrame = null;
+      }
+    };
+    this.laserAnimFrame = requestAnimationFrame(tick);
+  }
+
+  // ==================== LASSO 7-ACTION CAPSULE MENU ====================
+  finalizeLassoSelection(pageIndex) {
+    const page = this.getPage(pageIndex);
+    if (!page || this.lassoPoints.length < 4) {
+      this.lassoPoints = [];
+      this.redrawPageInteraction(pageIndex);
+      return;
+    }
+
+    const poly = this.lassoPoints;
+    const sel = { strokes: new Set(), shapes: new Set(), tapes: new Set(), texts: new Set(), images: new Set(), bounds: null };
+
+    for (const s of page.strokes) {
+      const insideCount = s.points.filter((p) => pointInPolygon(p, poly)).length;
+      if (insideCount >= Math.max(1, Math.floor(s.points.length * 0.4))) sel.strokes.add(s.id);
+    }
+    for (const sh of page.shapes) {
+      const cx = sh.kind === 'line' || sh.kind === 'arrow' ? (sh.x1 + sh.x2) / 2 : sh.x + sh.w / 2;
+      const cy = sh.kind === 'line' || sh.kind === 'arrow' ? (sh.y1 + sh.y2) / 2 : sh.y + sh.h / 2;
+      if (pointInPolygon({ x: cx, y: cy }, poly)) sel.shapes.add(sh.id);
+    }
+    for (const tp of (page.tapes || [])) {
+      if (tp.points?.some((p) => pointInPolygon(p, poly))) sel.tapes.add(tp.id);
+    }
+    for (const t of page.texts) {
+      if (pointInPolygon({ x: t.x + 40, y: t.y + 15 }, poly)) sel.texts.add(t.id);
+    }
+    for (const img of page.images) {
+      if (pointInPolygon({ x: img.x + img.w / 2, y: img.y + img.h / 2 }, poly)) sel.images.add(img.id);
+    }
+
+    this.lassoPoints = [];
+    const bounds = getSelectionBounds(page, sel);
+    if (!bounds) {
+      this.clearSelection();
+      return;
+    }
+
+    sel.bounds = bounds;
+    this.selection = sel;
+    this.selectionPageIndex = pageIndex;
+    this.updateLassoPillPosition();
+    this.redrawPageInteraction(pageIndex);
+  }
+
+  updateLassoPillPosition() {
+    const view = this.pageViews[this.selectionPageIndex];
+    if (!this.selection?.bounds || !view) {
+      this.lassoPill.classList.add('hidden');
+      return;
+    }
+    if (this.lassoPill.parentElement !== view.wrapper) {
+      view.wrapper.appendChild(this.lassoPill);
+    }
+    const b = this.selection.bounds;
+    this.lassoPill.classList.remove('hidden');
+    this.lassoPill.style.left = `${(b.x + b.w / 2) * this.zoomLevel}px`;
+    this.lassoPill.style.top = `${Math.max(8, b.y * this.zoomLevel - 42)}px`;
+  }
+
+  clearSelection() {
+    const prevIdx = this.selectionPageIndex;
+    this.selection = null;
+    this.lassoPoints = [];
+    this.lassoPill?.classList.add('hidden');
+    if (this.pageViews[prevIdx]) this.redrawPageInteraction(prevIdx);
+  }
+
+  translateSelection(dx, dy) {
+    const idx = this.selectionPageIndex;
+    const page = this.getPage(idx);
+    if (!page || !this.selection) return;
+
+    for (const s of page.strokes) {
+      if (this.selection.strokes.has(s.id)) for (const p of s.points) { p.x += dx; p.y += dy; }
+    }
+    for (const sh of page.shapes) {
+      if (!this.selection.shapes.has(sh.id)) continue;
+      if (sh.kind === 'line' || sh.kind === 'arrow') { sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy; }
+      else if (sh.kind === 'triangle' && sh.vertices) { sh.x += dx; sh.y += dy; for (const v of sh.vertices) { v.x += dx; v.y += dy; } }
+      else { sh.x += dx; sh.y += dy; }
+    }
+    for (const tp of (page.tapes || [])) {
+      if (this.selection.tapes?.has(tp.id)) for (const p of tp.points) { p.x += dx; p.y += dy; }
+    }
+    for (const t of page.texts) { if (this.selection.texts.has(t.id)) { t.x += dx; t.y += dy; } }
+    for (const im of page.images) { if (this.selection.images.has(im.id)) { im.x += dx; im.y += dy; } }
+
+    this.selection.bounds.x += dx;
+    this.selection.bounds.y += dy;
+    this.updateLassoPillPosition();
+    this.redrawPageInk(idx);
+  }
+
+  scaleSelectionTo(targetX, targetY) {
+    const idx = this.selectionPageIndex;
+    const page = this.getPage(idx);
+    if (!page || !this.selection?.bounds) return;
+    const b = this.selection.bounds;
+    const newW = Math.max(30, targetX - b.x);
+    const newH = Math.max(30, targetY - b.y);
+    const sx = newW / b.w;
+    const sy = newH / b.h;
+    const ox = b.x, oy = b.y;
+
+    for (const s of page.strokes) {
+      if (this.selection.strokes.has(s.id)) for (const p of s.points) { p.x = ox + (p.x - ox) * sx; p.y = oy + (p.y - oy) * sy; }
+    }
+    for (const sh of page.shapes) {
+      if (!this.selection.shapes.has(sh.id)) continue;
+      if (sh.kind === 'line' || sh.kind === 'arrow') {
+        sh.x1 = ox + (sh.x1 - ox) * sx; sh.y1 = oy + (sh.y1 - oy) * sy;
+        sh.x2 = ox + (sh.x2 - ox) * sx; sh.y2 = oy + (sh.y2 - oy) * sy;
+      } else if (sh.kind === 'triangle' && sh.vertices) {
+        for (const v of sh.vertices) { v.x = ox + (v.x - ox) * sx; v.y = oy + (v.y - oy) * sy; }
+      } else {
+        sh.x = ox + (sh.x - ox) * sx; sh.y = oy + (sh.y - oy) * sy;
+        sh.w *= sx; sh.h *= sy;
+      }
+    }
+    for (const tp of (page.tapes || [])) {
+      if (this.selection.tapes?.has(tp.id)) for (const p of tp.points) { p.x = ox + (p.x - ox) * sx; p.y = oy + (p.y - oy) * sy; }
+    }
+    for (const im of page.images) {
+      if (this.selection.images.has(im.id)) {
+        im.x = ox + (im.x - ox) * sx; im.y = oy + (im.y - oy) * sy;
+        im.w *= sx; im.h *= sy;
+      }
+    }
+
+    b.w = newW;
+    b.h = newH;
+    this.updateLassoPillPosition();
+    this.redrawPageInk(idx);
+  }
+
+  captureSelectionClipboard(page) {
+    return {
+      strokes: structuredClone(page.strokes.filter((s) => this.selection.strokes.has(s.id))),
+      shapes: structuredClone(page.shapes.filter((sh) => this.selection.shapes.has(sh.id))),
+      tapes: structuredClone((page.tapes || []).filter((tp) => this.selection.tapes?.has(tp.id))),
+      texts: structuredClone(page.texts.filter((t) => this.selection.texts.has(t.id))),
+      images: structuredClone(page.images.filter((im) => this.selection.images.has(im.id)))
+    };
+  }
+
+  pasteLassoClipboard() {
+    if (!this.lassoClipboard) return;
+    const idx = this.currentPageIndex;
+    const page = this.getPage(idx);
+    if (!page) return;
+    this.pushUndoSnapshot(idx);
+
+    const newSel = { strokes: new Set(), shapes: new Set(), tapes: new Set(), texts: new Set(), images: new Set(), bounds: null };
+    const offset = 24;
+
+    for (const s of this.lassoClipboard.strokes) {
+      const c = structuredClone(s);
+      c.id = uid('stk');
+      c.points.forEach((p) => { p.x += offset; p.y += offset; });
+      page.strokes.push(c);
+      newSel.strokes.add(c.id);
+    }
+    for (const sh of this.lassoClipboard.shapes) {
+      const c = structuredClone(sh);
+      c.id = uid('shp');
+      if (c.kind === 'line' || c.kind === 'arrow') { c.x1 += offset; c.y1 += offset; c.x2 += offset; c.y2 += offset; }
+      else if (c.kind === 'triangle' && c.vertices) { c.x += offset; c.y += offset; c.vertices.forEach((v) => { v.x += offset; v.y += offset; }); }
+      else { c.x += offset; c.y += offset; }
+      page.shapes.push(c);
+      newSel.shapes.add(c.id);
+    }
+    for (const tp of this.lassoClipboard.tapes) {
+      const c = structuredClone(tp);
+      c.id = uid('tape');
+      c.points.forEach((p) => { p.x += offset; p.y += offset; });
+      page.tapes.push(c);
+      newSel.tapes.add(c.id);
+    }
+    for (const t of this.lassoClipboard.texts) {
+      const c = structuredClone(t);
+      c.id = uid('txt');
+      c.x += offset; c.y += offset;
+      page.texts.push(c);
+      newSel.texts.add(c.id);
+    }
+    for (const im of this.lassoClipboard.images) {
+      const c = structuredClone(im);
+      c.id = uid('img');
+      c.x += offset; c.y += offset;
+      page.images.push(c);
+      newSel.images.add(c.id);
+    }
+
+    newSel.bounds = getSelectionBounds(page, newSel);
+    this.selection = newSel;
+    this.selectionPageIndex = idx;
+    this.redrawPageInk(idx);
+    this.renderPageDomOverlays(idx);
+    this.updateLassoPillPosition();
+    this.scheduleSave();
+    this.showToast('Yapıştırıldı');
+  }
+
+  async handleLassoAction(act, anchorBtn) {
+    if (this.handleExtraLassoActions && this.handleExtraLassoActions(act, anchorBtn)) return;
+    const idx = this.selectionPageIndex;
+    const page = this.getPage(idx);
+    if (!page || !this.selection) return;
+
+    // 1. Kes (Cut)
+    if (act === 'cut') {
+      this.lassoClipboard = this.captureSelectionClipboard(page);
+      this.pushUndoSnapshot(idx);
+      page.strokes = page.strokes.filter((s) => !this.selection.strokes.has(s.id));
+      page.shapes = page.shapes.filter((sh) => !this.selection.shapes.has(sh.id));
+      page.tapes = (page.tapes || []).filter((tp) => !this.selection.tapes?.has(tp.id));
+      page.texts = page.texts.filter((t) => !this.selection.texts.has(t.id));
+      page.images = page.images.filter((i) => !this.selection.images.has(i.id));
+      this.clearSelection();
+      this.redrawPageInk(idx);
+      this.renderPageDomOverlays(idx);
+      this.renderContextualRightGroup();
+      this.scheduleSave();
+      this.showToast('Kesildi — sağ üstten Yapıştırabilirsiniz');
+      return;
+    }
+
+    // 2. Kopyala (Copy)
+    if (act === 'copy') {
+      this.lassoClipboard = this.captureSelectionClipboard(page);
+      this.renderContextualRightGroup();
+      this.showToast('Panoya kopyalandı — sağ üstten Yapıştırabilirsiniz');
+      return;
+    }
+
+    // 3. Sil (Delete)
+    if (act === 'delete') {
+      this.pushUndoSnapshot(idx);
+      page.strokes = page.strokes.filter((s) => !this.selection.strokes.has(s.id));
+      page.shapes = page.shapes.filter((sh) => !this.selection.shapes.has(sh.id));
+      page.tapes = (page.tapes || []).filter((tp) => !this.selection.tapes?.has(tp.id));
+      page.texts = page.texts.filter((t) => !this.selection.texts.has(t.id));
+      page.images = page.images.filter((i) => !this.selection.images.has(i.id));
+      this.clearSelection();
+      this.redrawPageInk(idx);
+      this.renderPageDomOverlays(idx);
+      this.scheduleSave();
+      return;
+    }
+
+    // 4. Yeniden Boyutlandır & Döndür (Resize & Rotate Popover)
+    if (act === 'resize') {
+      const b = this.selection.bounds;
+      this.openAnchoredPopover(
+        anchorBtn,
+        `
+          <div class="popover-title">Boyutlandır ve Döndür</div>
+          <div class="option-grid-3">
+            <button class="option-tile" data-scale="0.75">%75 Küçült</button>
+            <button class="option-tile" data-scale="1.25">%125 Büyüt</button>
+            <button class="option-tile" data-scale="1.5">%150 Büyüt</button>
+          </div>
+          <div class="option-grid-2">
+            <button class="option-tile" data-rot="-15">↺ -15° Döndür</button>
+            <button class="option-tile" data-rot="15">↻ +15° Döndür</button>
+          </div>
+        `,
+        270
+      );
+      this.popoverContent.querySelectorAll('[data-scale]').forEach((btn) => {
+        btn.onclick = () => {
+          const factor = Number(btn.dataset.scale);
+          this.pushUndoSnapshot(idx);
+          this.scaleSelectionTo(b.x + b.w * factor, b.y + b.h * factor);
+          this.renderPageDomOverlays(idx);
+          this.scheduleSave();
+          this.closePopover();
+        };
+      });
+      this.popoverContent.querySelectorAll('[data-rot]').forEach((btn) => {
+        btn.onclick = () => {
+          const rad = (Number(btn.dataset.rot) * Math.PI) / 180;
+          const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+          const cos = Math.cos(rad), sin = Math.sin(rad);
+          this.pushUndoSnapshot(idx);
+          for (const s of page.strokes) {
+            if (!this.selection.strokes.has(s.id)) continue;
+            for (const p of s.points) {
+              const dx = p.x - cx, dy = p.y - cy;
+              p.x = cx + dx * cos - dy * sin;
+              p.y = cy + dx * sin + dy * cos;
+            }
+          }
+          for (const im of page.images) {
+            if (this.selection.images.has(im.id)) im.rotation = ((im.rotation || 0) + Number(btn.dataset.rot)) % 360;
+          }
+          this.redrawPageInk(idx);
+          this.renderPageDomOverlays(idx);
+          this.scheduleSave();
+        };
+      });
+      return;
+    }
+
+    // 5. Renk Değiştir (Change Color)
+    if (act === 'color') {
+      this.openCustomColorCallbackPopover(anchorBtn, this.getActiveColor(), (hex) => {
+        this.pushUndoSnapshot(idx);
+        for (const s of page.strokes) if (this.selection.strokes.has(s.id)) s.color = hex;
+        for (const sh of page.shapes) if (this.selection.shapes.has(sh.id)) sh.color = hex;
+        for (const t of page.texts) if (this.selection.texts.has(t.id)) t.color = hex;
+        this.redrawPageInk(idx);
+        this.renderPageDomOverlays(idx);
+        this.scheduleSave();
+      });
+      return;
+    }
+
+    // 6. Metne Dönüştür (Convert Handwriting to Editable Text Box)
+    if (act === 'totext') {
+      const b = this.selection.bounds;
+      const existingTxt = page.texts.filter((t) => this.selection.texts.has(t.id)).map((t) => t.text).join(' ');
+      this.openAnchoredPopover(
+        anchorBtn,
+        `
+          <div class="popover-title">El Yazısını Metne Dönüştür</div>
+          <textarea id="ocr-convert-inp" class="form-input" rows="3" placeholder="Dönüştürülecek metni onaylayın veya düzenleyin...">${this.escapeHtml(existingTxt || 'Dönüştürülen Not')}</textarea>
+          <div style="display:flex;gap:8px;">
+            <button class="hig-btn-secondary" id="ocr-copy-only" style="flex:1;font-size:13px;">Kopyala</button>
+            <button class="hig-btn-primary" id="ocr-replace-btn" style="flex:1;font-size:13px;">Sayfaya Yerleştir</button>
+          </div>
+        `,
+        285
+      );
+      const area = document.getElementById('ocr-convert-inp');
+      setTimeout(() => { area.focus(); area.select(); }, 20);
+
+      document.getElementById('ocr-copy-only').onclick = () => {
+        navigator.clipboard?.writeText(area.value);
+        this.closePopover();
+        this.showToast('Metin panoya kopyalandı');
+      };
+
+      document.getElementById('ocr-replace-btn').onclick = () => {
+        const val = area.value.trim();
+        if (!val) return;
+        this.pushUndoSnapshot(idx);
+        page.strokes = page.strokes.filter((s) => !this.selection.strokes.has(s.id));
+        page.texts.push({
+          id: uid('txt'),
+          x: Math.max(20, b.x),
+          y: Math.max(20, b.y),
+          width: Math.max(200, b.w),
+          text: val,
+          fontSize: this.textSize,
+          fontFamily: this.textFont,
+          fontWeight: '400',
+          fontStyle: 'normal',
+          align: 'left',
+          color: this.getActiveColor(),
+          bgColor: 'transparent',
+          borderColor: 'transparent'
+        });
+        this.closePopover();
+        this.clearSelection();
+        this.redrawPageInk(idx);
+        this.selectToolProgrammatically('text');
+        this.renderPageDomOverlays(idx);
+        this.scheduleSave();
+      };
+      return;
+    }
+
+    // 7. Ekran Görüntüsü Al (Take High-Res Region Screenshot + Save Option)
+    if (act === 'screenshot') {
+      const b = this.selection.bounds;
+      const { canvas: fullPageCanvas } = await renderFullPageToCanvas(page, 2);
+      const crop = document.createElement('canvas');
+      crop.width = Math.max(20, Math.round(b.w * 2));
+      crop.height = Math.max(20, Math.round(b.h * 2));
+      const cctx = crop.getContext('2d');
+      cctx.drawImage(fullPageCanvas, b.x * 2, b.y * 2, b.w * 2, b.h * 2, 0, 0, crop.width, crop.height);
+
+      const dataUrl = crop.toDataURL('image/png');
+      this.openAnchoredPopover(
+        anchorBtn,
+        `
+          <div class="popover-title">Ekran Görüntüsü</div>
+          <img src="${dataUrl}" style="width:100%;max-height:150px;object-fit:contain;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:10px;background:#fff;" />
+          <div class="hig-menu-list">
+            <button class="hig-menu-item" id="ss-download"><span>PNG Olarak Kaydet</span></button>
+            <button class="hig-menu-item" id="ss-add-element"><span>Öğelere (Elements) Ekle</span></button>
+          </div>
+        `,
+        265
+      );
+
+      document.getElementById('ss-download').onclick = () => {
+        crop.toBlob((blob) => {
+          if (blob) this.downloadBlob(blob, `Goodnotes-Kesit-${Date.now()}.png`);
+        }, 'image/png');
+        this.closePopover();
+      };
+
+      document.getElementById('ss-add-element').onclick = async () => {
+        const elItem = { id: uid('el'), createdAt: Date.now(), dataUrl };
+        await db.put('elements', elItem);
+        this.customElements.push(elItem);
+        this.closePopover();
+        this.showToast('Öğeler koleksiyonuna eklendi');
+      };
+    }
+  }
+
+  // ==================== ZOOM WRITING WINDOW ====================
+  attachZoomTargetToCurrentPage() {
+    const view = this.getPageView(this.currentPageIndex);
+    if (!view) return;
+    if (this.zoomTargetBox.parentElement !== view.wrapper) {
+      view.wrapper.appendChild(this.zoomTargetBox);
+    }
+    this.updateZoomTargetOverlay();
+  }
+
+  bindZoomWindowEvents() {
+    document.getElementById('btn-zoom-window').addEventListener('click', (e) => {
+      this.zoomWindowOpen = !this.zoomWindowOpen;
+      e.currentTarget.classList.toggle('active', this.zoomWindowOpen);
+      this.zoomDock.classList.toggle('hidden', !this.zoomWindowOpen);
+      this.zoomTargetBox.classList.toggle('hidden', !this.zoomWindowOpen);
+      this.attachZoomTargetToCurrentPage();
+      if (this.zoomWindowOpen) this.renderZoomWindowCanvas();
+    });
+
+    document.getElementById('zoom-close-btn').addEventListener('click', () => {
+      this.zoomWindowOpen = false;
+      document.getElementById('btn-zoom-window').classList.remove('active');
+      this.zoomDock.classList.add('hidden');
+      this.zoomTargetBox.classList.add('hidden');
+    });
+
+    document.getElementById('zoom-step-left').addEventListener('click', () => {
+      this.zoomBox.x = Math.max(28, this.zoomBox.x - 140);
+      this.updateZoomTargetOverlay();
+      this.renderZoomWindowCanvas();
+    });
+
+    document.getElementById('zoom-step-right').addEventListener('click', () => this.advanceZoomBoxRight());
+
+    document.getElementById('zoom-next-line').addEventListener('click', () => {
+      this.zoomBox.x = 48;
+      this.zoomBox.y = Math.min(960, this.zoomBox.y + 34);
+      this.updateZoomTargetOverlay();
+      this.renderZoomWindowCanvas();
+    });
+
+    let draggingBox = false, bx0 = 0, by0 = 0, sx0 = 0, sy0 = 0;
+    this.zoomTargetBox.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      draggingBox = true;
+      sx0 = e.clientX;
+      sy0 = e.clientY;
+      bx0 = this.zoomBox.x;
+      by0 = this.zoomBox.y;
+      this.zoomTargetBox.setPointerCapture(e.pointerId);
+    });
+    this.zoomTargetBox.addEventListener('pointermove', (e) => {
+      if (!draggingBox) return;
+      this.zoomBox.x = Math.max(10, bx0 + (e.clientX - sx0) / this.zoomLevel);
+      this.zoomBox.y = Math.max(10, by0 + (e.clientY - sy0) / this.zoomLevel);
+      this.updateZoomTargetOverlay();
+      this.renderZoomWindowCanvas();
+    });
+    this.zoomTargetBox.addEventListener('pointerup', () => { draggingBox = false; });
+
+    const zc = this.zoomCanvas;
+    const toZoomPageCoords = (clientX, clientY) => {
+      const rect = zc.getBoundingClientRect();
+      const rx = (clientX - rect.left) / rect.width;
+      const ry = (clientY - rect.top) / rect.height;
+      return { rx, x: this.zoomBox.x + rx * this.zoomBox.w, y: this.zoomBox.y + ry * this.zoomBox.h };
+    };
+
+    zc.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && this.applePencilOnly) return;
+      e.preventDefault();
+      zc.setPointerCapture(e.pointerId);
+      const pt = toZoomPageCoords(e.clientX, e.clientY);
+
+      if (this.zoomAutoArmed && pt.rx < 0.45) {
+        this.zoomAutoArmed = false;
+        this.advanceZoomBoxRight();
+      }
+
+      const mapped = toZoomPageCoords(e.clientX, e.clientY);
+      this.pushUndoSnapshot(this.currentPageIndex);
+      this.isZoomDrawing = true;
+      this.drawingPageIndex = this.currentPageIndex;
+      this.currentStroke = {
+        id: uid('stk'),
+        tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
+        penType: this.penType,
+        color: this.getActiveColor(),
+        size: Math.max(1.5, this.getActiveSize() * 0.72),
+        opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
+        audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
+        audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),
+        points: [{ x: mapped.x, y: mapped.y, p: e.pressure || 0.5 }]
+      };
+      this.renderZoomWindowCanvas();
+    });
+
+    zc.addEventListener('pointermove', (e) => {
+      if (!this.isZoomDrawing || !this.currentStroke) return;
+      e.preventDefault();
+      const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      for (const ev of (events.length ? events : [e])) {
+        const pt = toZoomPageCoords(ev.clientX, ev.clientY);
+        if (pt.rx > 0.76) this.zoomAutoArmed = true;
+        this.currentStroke.points.push({ x: pt.x, y: pt.y, p: ev.pressure || 0.5 });
+      }
+      this.redrawPageInteraction(this.currentPageIndex);
+      this.renderZoomWindowCanvas();
+    });
+
+    const endZoomStroke = () => {
+      if (!this.isZoomDrawing) return;
+      this.isZoomDrawing = false;
+      const idx = this.currentPageIndex;
+      const page = this.getPage(idx);
+      if (page && this.currentStroke) {
+        if (this.activeTool === 'pen' && this.scribbleToErase) {
+          const scribble = detectScribbleGesture(this.currentStroke.points);
+          if (scribble && applyScribbleErase(page, scribble)) {
+            this.currentStroke = null;
+            this.redrawPageInk(idx);
+            this.scheduleSave();
+            this.showToast('Karalanan yazı silindi');
+            return;
+          }
+        }
+        page.strokes.push(this.currentStroke);
+        this.currentStroke = null;
+        this.redrawPageInk(idx);
+        this.scheduleSave();
+      }
+    };
+    zc.addEventListener('pointerup', endZoomStroke);
+    zc.addEventListener('pointercancel', endZoomStroke);
+  }
+
+  advanceZoomBoxRight() {
+    const page = this.getPage(this.currentPageIndex);
+    const dim = getPageDimensions(page?.orientation || 'portrait');
+    const step = Math.round(this.zoomBox.w * 0.62);
+    if (this.zoomBox.x + this.zoomBox.w + step > dim.width - 24) {
+      this.zoomBox.x = 48;
+      this.zoomBox.y = Math.min(dim.height - this.zoomBox.h - 20, this.zoomBox.y + 34);
+    } else {
+      this.zoomBox.x += step;
+    }
+    this.updateZoomTargetOverlay();
+    this.renderZoomWindowCanvas();
+  }
+
+  updateZoomTargetOverlay() {
+    if (!this.zoomWindowOpen) return;
+    const page = this.getPage(this.currentPageIndex);
+    const dim = getPageDimensions(page?.orientation || 'portrait');
+    const container = document.getElementById('zoom-canvas-container');
+    const cw = container.clientWidth || 760;
+    const ch = container.clientHeight || 168;
+    this.zoomBox.h = 84;
+    this.zoomBox.w = Math.min(dim.width - 40, Math.round(this.zoomBox.h * (cw / ch)));
+
+    this.zoomTargetBox.style.left = `${this.zoomBox.x * this.zoomLevel}px`;
+    this.zoomTargetBox.style.top = `${this.zoomBox.y * this.zoomLevel}px`;
+    this.zoomTargetBox.style.width = `${this.zoomBox.w * this.zoomLevel}px`;
+    this.zoomTargetBox.style.height = `${this.zoomBox.h * this.zoomLevel}px`;
+  }
+
+  renderZoomWindowCanvas() {
+    if (!this.zoomWindowOpen) return;
+    const view = this.getPageView(this.currentPageIndex);
+    const page = this.getPage(this.currentPageIndex);
+    if (!view || !page) return;
+
+    const container = document.getElementById('zoom-canvas-container');
+    const cw = container.clientWidth || 760;
+    const ch = container.clientHeight || 168;
+    const dpr = Math.min(window.devicePixelRatio || 2, 2.5);
+
+    this.zoomCanvas.width = Math.round(cw * dpr);
+    this.zoomCanvas.height = Math.round(ch * dpr);
+    const zctx = this.zoomCanvas.getContext('2d');
+    zctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    zctx.clearRect(0, 0, cw, ch);
+
+    const dim = getPageDimensions(page.orientation);
+    const srcDpr = view.paperCanvas.width / dim.width;
+
+    const sx = this.zoomBox.x * srcDpr;
+    const sy = this.zoomBox.y * srcDpr;
+    const sw = this.zoomBox.w * srcDpr;
+    const sh = this.zoomBox.h * srcDpr;
+
+    zctx.drawImage(view.paperCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+    zctx.drawImage(view.hlCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+    zctx.drawImage(view.inkCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+
+    if (this.currentStroke && this.drawingPageIndex === this.currentPageIndex) {
+      zctx.save();
+      zctx.scale(cw / this.zoomBox.w, ch / this.zoomBox.h);
+      zctx.translate(-this.zoomBox.x, -this.zoomBox.y);
+      drawStroke(zctx, this.currentStroke);
+      zctx.restore();
+    }
+  }
+
+  // ==================== SYNCED AUDIO RECORDING ====================
+  bindAudioEvents() {
+    this.audioRecorder.onPlaybackTick = (ms) => {
+      this.playbackHighlightMs = ms;
+      this.pageViews.forEach((_, idx) => this.redrawPageInk(idx));
+    };
+
+    this.audioRecorder.onStateChange = () => {
+      document.getElementById('btn-audio-rec').classList.toggle('recording', this.audioRecorder.isRecording);
+      this.renderAudioStatusBar();
+    };
+
+    document.getElementById('btn-audio-rec').addEventListener('click', async (e) => {
+      if (!this.activeNotebook) return;
+      if (this.audioRecorder.isRecording) {
+        await this.audioRecorder.stopRecording();
+        this.showToast('Ses kaydı kaydedildi');
+        return;
+      }
+      const recs = await db.getAudioForNotebook(this.activeNotebook.id);
+      if (recs.length > 0) {
+        this.openAudioRecordingsPopover(e.currentTarget, true);
+      } else {
+        this.startNewAudioRecording();
+      }
+    });
+  }
+
+  async startNewAudioRecording() {
+    try {
+      await this.audioRecorder.startRecording(this.activeNotebook.id, this.currentPageIndex);
+      this.showToast('Ses kaydı başladı');
+    } catch {
+      this.showToast('Mikrofon izni alınamadı');
+    }
+  }
+
+  followItemLink(target) {
+    if (!target) return;
+    if (/^\d+$/.test(target)) {
+      const pg = Math.max(0, Math.min((this.activeNotebook?.pages.length || 1) - 1, Number(target) - 1));
+      this.scrollToPage(pg, true);
+    } else if (/^https?:\/\//i.test(target)) {
+      window.open(target, '_blank', 'noopener');
+    }
+  }
+
+  async openAudioRecordingsPopover(anchorEl, includeStartBtn = true) {
+    if (!this.activeNotebook) return;
+    const recs = await db.getAudioForNotebook(this.activeNotebook.id);
+    this.openAnchoredPopover(
+      anchorEl,
+      `
+        <div class="popover-title">Ses Kayıtları, Transkript & Özet (${recs.length})</div>
+        ${includeStartBtn ? `<button class="hig-btn-primary" id="pop-start-new-rec" style="width:100%;margin-bottom:8px;">Yeni Ses Kaydı Başlat</button>` : ''}
+        ${recs.length > 0 ? `<input type="text" id="rec-tr-search" class="form-input" placeholder="Transkript içinde ara..." style="margin-bottom:8px;font-size:13px;" />` : ''}
+        ${recs.length === 0
+          ? `<div style="font-size:13px;color:var(--hig-text-secondary);text-align:center;padding:8px;">Kayıtlı ses notu bulunmuyor.</div>`
+          : `<div class="hig-menu-list" id="rec-list-wrap" style="max-height:240px;overflow-y:auto;">
+              ${recs.map((r, i) => `
+                <div style="padding:8px 4px;border-bottom:0.5px solid var(--hig-separator);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:600;">Kayıt ${i + 1} (Sayfa ${(r.pageIndex ?? 0) + 1})</div>
+                      <div style="font-size:11.5px;color:var(--hig-text-secondary);">${formatDuration(r.durationMs)}</div>
+                    </div>
+                    <div style="display:flex;gap:5px;">
+                      <button class="tb-mini-pill active" data-play-rec="${r.id}">Dinle</button>
+                      <button class="tb-mini-pill" data-del-rec="${r.id}" style="color:var(--hig-red);">Sil</button>
+                    </div>
+                  </div>
+                  ${r.transcript?.length ? `
+                    <div class="rec-tr-text" style="font-size:11.5px;color:var(--hig-text-secondary);margin-top:5px;">
+                      📝 ${r.transcript.map((seg) => `[${formatDuration(seg.offsetMs)}] ${this.escapeHtml(seg.text)}`).join(' ')}
+                    </div>
+                  ` : ''}
+                  ${r.summary ? `
+                    <div style="font-size:11.5px;background:var(--hig-surface-secondary);padding:5px 7px;border-radius:6px;margin-top:4px;">
+                      <strong>Özet:</strong><br/>${this.escapeHtml(r.summary)}
+                    </div>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>`
+        }
+      `,
+      315
+    );
+
+    const trSearch = document.getElementById('rec-tr-search');
+    if (trSearch) {
+      trSearch.oninput = () => {
+        const q = trSearch.value.trim().toLowerCase();
+        this.popoverContent.querySelectorAll('#rec-list-wrap > div').forEach((card) => {
+          card.style.display = !q || card.innerText.toLowerCase().includes(q) ? '' : 'none';
+        });
+      };
+    }
+
+    const startBtn = document.getElementById('pop-start-new-rec');
+    if (startBtn) {
+      startBtn.onclick = () => {
+        this.closePopover();
+        this.startNewAudioRecording();
+      };
+    }
+
+    this.popoverContent.querySelectorAll('[data-play-rec]').forEach((btn) => {
+      btn.onclick = () => {
+        const rec = recs.find((x) => x.id === btn.dataset.playRec);
+        if (rec) {
+          if (typeof rec.pageIndex === 'number' && rec.pageIndex < this.activeNotebook.pages.length) {
+            this.scrollToPage(rec.pageIndex, true);
+          }
+          this.audioRecorder.playRecording(rec);
+          this.closePopover();
+        }
+      };
+    });
+
+    this.popoverContent.querySelectorAll('[data-del-rec]').forEach((btn) => {
+      btn.onclick = async () => {
+        await db.delete('audioRecordings', btn.dataset.delRec);
+        this.openAudioRecordingsPopover(anchorEl, includeStartBtn);
+      };
+    });
+  }
+
+  renderAudioStatusBar() {
+    if (this.audioRecorder.isRecording) {
+      this.audioStatusBar.classList.remove('hidden');
+      const elapsed = Date.now() - this.audioRecorder.startTimeMs;
+      this.audioStatusBar.innerHTML = `
+        <span class="audio-rec-dot"></span>
+        <strong>Kayıt Sürüyor (${formatDuration(elapsed)})</strong>
+        <button class="tb-mini-pill" id="bar-stop-rec">Durdur</button>
+      `;
+      document.getElementById('bar-stop-rec').onclick = () => this.audioRecorder.stopRecording();
+      clearTimeout(this._recUiTick);
+      this._recUiTick = setTimeout(() => this.renderAudioStatusBar(), 500);
+    } else if (this.audioRecorder.activeRecording) {
+      this.audioStatusBar.classList.remove('hidden');
+      const curMs = this.audioRecorder.audioEl.currentTime * 1000;
+      const totMs = this.audioRecorder.activeRecording.durationMs || 1;
+      const paused = this.audioRecorder.audioEl.paused;
+      this.audioStatusBar.innerHTML = `
+        <button class="tb-mini-pill active" id="bar-toggle-play">${paused ? 'Oynat' : 'Duraklat'}</button>
+        <span style="font-weight:600;">${formatDuration(curMs)} / ${formatDuration(totMs)}</span>
+        <button class="tb-mini-pill" id="bar-close-play" style="color:var(--hig-red);">Kapat</button>
+      `;
+      document.getElementById('bar-toggle-play').onclick = () => this.audioRecorder.togglePause();
+      document.getElementById('bar-close-play').onclick = () => this.audioRecorder.stopPlayback();
+    } else {
+      this.audioStatusBar.classList.add('hidden');
+    }
+  }
+
+  findTimestampedStrokeNear(pageIndex, x, y) {
+    const page = this.getPage(pageIndex);
+    if (!page) return null;
+    for (const s of page.strokes) {
+      if (typeof s.audioOffsetMs !== 'number') continue;
+      if (s.points.some((p) => Math.hypot(p.x - x, p.y - y) < 18)) return s;
+    }
+    return null;
+  }
+
+  downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const app = new GoodNotesApp();
+  app.init();
+  window.__goodNotesApp = app;
+});

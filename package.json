@@ -1,0 +1,22 @@
+{
+  "name": "notdefteri-pro-goodnotes",
+  "version": "1.0.0",
+  "description": "GoodNotes 6 tarzı iPad & Apple Pencil uyumlu kapsamlı not alma, PDF işaretleme, ses kaydı ve çalışma kartları uygulaması",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-vendor": "node scripts/prepare-vendor.mjs",
+    "build": "node scripts/prepare-vendor.mjs",
+    "configure-ios": "node scripts/configure-ios.mjs",
+    "sync:ios": "npm run build && npx cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/ios": "^6.2.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.8.69"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}
