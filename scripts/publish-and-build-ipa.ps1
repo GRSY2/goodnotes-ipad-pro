@@ -18,32 +18,22 @@ function Invoke-GhJson([string]$endpoint, [string]$method = "GET", $bodyObj = $n
   return ($out | ConvertFrom-Json)
 }
 
-Write-Host "1/5 GitHub kullanicisi kontrol ediliyor..." -ForegroundColor Cyan
 $userObj = Invoke-GhJson "user"
 $owner = $userObj.login
-Write-Host "Giris yapildi: $owner" -ForegroundColor Green
+Write-Host "Kullanici: $owner" -ForegroundColor Green
 
-Write-Host "2/5 GitHub deposu hazirlaniyor ($owner/$repoName)..." -ForegroundColor Cyan
-$repoExists = $false
+# Cancel any old queued runs so runner slots stay completely free
 try {
-  $null = & $gh api "repos/$owner/$repoName" 2>$null
-  if ($LASTEXITCODE -eq 0) { $repoExists = $true }
-} catch {}
-
-if (-not $repoExists) {
-  $null = Invoke-GhJson "user/repos" "POST" @{
-    name = $repoName
-    description = "Goodnotes 6 iPad App - Automated IPA Builder"
-    private = $false
-    auto_init = $true
+  $oldRuns = (& $gh run list -R "$owner/$repoName" --status queued --json databaseId) | ConvertFrom-Json
+  foreach ($or in $oldRuns) {
+    & $gh run cancel $or.databaseId -R "$owner/$repoName" 2>$null
   }
-  Start-Sleep -Seconds 4
-}
+} catch {}
 
 $refObj = Invoke-GhJson "repos/$owner/$repoName/git/ref/heads/main"
 $parentSha = $refObj.object.sha
 
-Write-Host "3/5 Proje dosyalari yukleniyor..." -ForegroundColor Cyan
+Write-Host "Dosyalar senkronize ediliyor..." -ForegroundColor Cyan
 $allFiles = Get-ChildItem -Path $projectRoot -Recurse -File | Where-Object {
   $rel = $_.FullName.Substring($projectRoot.Length + 1)
   ($rel -notmatch '^(node_modules|ios|build|dist|www\\vendor)\\') -and
@@ -66,57 +56,61 @@ foreach ($f in $allFiles) {
     type = "blob"
     sha  = $blob.sha
   }
-  Write-Host "  Yuklendi: $relPosix"
 }
 
-$newTree = Invoke-GhJson "repos/$owner/$repoName/git/trees" "POST" @{
-  tree = $treeItems
-}
-
+$newTree = Invoke-GhJson "repos/$owner/$repoName/git/trees" "POST" @{ tree = $treeItems }
 $newCommit = Invoke-GhJson "repos/$owner/$repoName/git/commits" "POST" @{
-  message = "Build GoodNotes Pro Unsigned iPad IPA"
+  message = "Multi-pool macOS IPA build (macos-15, macos-15-intel, macos-26)"
   tree    = $newTree.sha
   parents = @($parentSha)
 }
-
 $null = Invoke-GhJson "repos/$owner/$repoName/git/refs/heads/main" "PATCH" @{
   sha   = $newCommit.sha
   force = $true
 }
 
-Write-Host "4/5 GitHub Actions macOS Xcode derlemesi baslatiliyor..." -ForegroundColor Cyan
+Write-Host "Coklu macOS havuzunda derleme baslatildi, en hizli bos sunucu yakalaniyor..." -ForegroundColor Cyan
 Start-Sleep -Seconds 6
 
-$runsRaw = & $gh run list -R "$owner/$repoName" --limit 1 --json databaseId,status,conclusion,headSha
-$runs = $runsRaw | ConvertFrom-Json
-if (-not $runs -or $runs.Count -eq 0 -or $runs[0].headSha -ne $newCommit.sha) {
-  & $gh workflow run "build-ios.yml" -R "$owner/$repoName"
-  Start-Sleep -Seconds 6
-  $runs = (& $gh run list -R "$owner/$repoName" --limit 1 --json databaseId,status,conclusion,headSha) | ConvertFrom-Json
-}
-
+$runs = (& $gh run list -R "$owner/$repoName" --limit 1 --json databaseId,headSha) | ConvertFrom-Json
 $runId = $runs[0].databaseId
-Write-Host "Derleme ID: $runId (macOS sunucusunda Xcode ile derleniyor, ~3-4 dk surer)..." -ForegroundColor Yellow
+Write-Host "Aktif Derleme Run ID: $runId" -ForegroundColor Yellow
 
+$winningArtifact = $null
 while ($true) {
   Start-Sleep -Seconds 15
-  $r = (& $gh run view $runId -R "$owner/$repoName" --json status,conclusion) | ConvertFrom-Json
-  Write-Host "  Durum: $($r.status) ..."
-  if ($r.status -eq "completed") {
-    if ($r.conclusion -ne "success") {
-      Write-Host "DERLEME HATASI! Loglar aliniyor:" -ForegroundColor Red
-      & $gh run view $runId -R "$owner/$repoName" --log-failed
-      exit 1
+  $jobsResp = Invoke-GhJson "repos/$owner/$repoName/actions/runs/$runId/jobs"
+  $statuses = @()
+  $allDone = $true
+  foreach ($j in $jobsResp.jobs) {
+    $statuses += "$($j.name):$($j.status)($($j.conclusion))"
+    if ($j.status -ne "completed") { $allDone = $false }
+    if ($j.status -eq "completed" -and $j.conclusion -eq "success") {
+      if ($j.name -match '\((.+)\)') {
+        $winningArtifact = "GoodNotesPro-Sideloadly-IPA-$($Matches[1])"
+      }
+      break
     }
+  }
+  Write-Host ("  " + ($statuses -join " | "))
+  if ($winningArtifact) {
+    Write-Host "Kazanan havuz tamamladi: $winningArtifact !" -ForegroundColor Green
     break
+  }
+  if ($allDone) {
+    Write-Host "TUM HAVUZLAR HATA VERDI! Loglar:" -ForegroundColor Red
+    & $gh run view $runId -R "$owner/$repoName" --log-failed
+    exit 1
   }
 }
 
-Write-Host "5/5 Derleme basarili! IPA dosyasi klasore indiriliyor..." -ForegroundColor Cyan
 $existingIpa = Join-Path $projectRoot "GoodNotesPro-Unsigned.ipa"
 if (Test-Path $existingIpa) { Remove-Item $existingIpa -Force }
 
-& $gh run download $runId -R "$owner/$repoName" -n "GoodNotesPro-Sideloadly-IPA" -D $projectRoot
+& $gh run download $runId -R "$owner/$repoName" -n $winningArtifact -D $projectRoot
+
+# Cancel remaining slower matrix jobs so we save GitHub resources
+try { & $gh run cancel $runId -R "$owner/$repoName" 2>$null } catch {}
 
 if (Test-Path $existingIpa) {
   $sizeMb = [Math]::Round(((Get-Item $existingIpa).Length / 1MB), 2)
