@@ -199,6 +199,7 @@ button {
   min-width: 64px;
 }
 
+.lib-sidebar.collapsed .grsy-brand-lockup,
 .lib-sidebar.collapsed .lib-sidebar-heading,
 .lib-sidebar.collapsed .nav-item span {
   display: none;
@@ -216,6 +217,23 @@ button {
   gap: 8px;
   padding: 0 4px;
   margin-bottom: 6px;
+}
+
+.grsy-brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grsy-logo-badge {
+  background: linear-gradient(135deg, #0A1838, #007AFF);
+  color: #FFFFFF;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  line-height: 1;
 }
 
 .lib-sidebar-heading {

@@ -2,85 +2,124 @@ import AppKit
 import CoreGraphics
 
 let size = 1024
-let colorSpace = CGColorSpaceCreateDeviceRGB()
-guard let ctx = CGContext(
-    data: nil,
-    width: size,
-    height: size,
-    bitsPerComponent: 8,
-    bytesPerRow: 0,
-    space: colorSpace,
-    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-) else {
+let image = NSImage(size: NSSize(width: size, height: size))
+
+image.lockFocus()
+guard let ctx = NSGraphicsContext.current?.cgContext else {
     exit(1)
 }
 
-// Background gradient (GoodNotes Blue-Teal)
-let colors = [
-    CGColor(red: 0.05, green: 0.48, blue: 0.92, alpha: 1.0),
-    CGColor(red: 0.02, green: 0.72, blue: 0.85, alpha: 1.0)
+let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+// 1. Deep Royal Navy -> Electric Sapphire Background Gradient
+let bgColors = [
+    CGColor(red: 0.04, green: 0.09, blue: 0.22, alpha: 1.0),
+    CGColor(red: 0.00, green: 0.38, blue: 0.86, alpha: 1.0),
+    CGColor(red: 0.02, green: 0.62, blue: 0.96, alpha: 1.0)
 ] as CFArray
-if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
+if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.55, 1.0]) {
     ctx.drawLinearGradient(
-        gradient,
-        start: CGPoint(x: 0, y: size),
-        end: CGPoint(x: size, y: 0),
+        bgGrad,
+        start: CGPoint(x: 0, y: 0),
+        end: CGPoint(x: size, y: size),
         options: []
     )
 }
 
-// Cream notebook page card
-let cardRect = CGRect(x: 190, y: 150, width: 644, height: 724)
-let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 64, cornerHeight: 64, transform: nil)
+// Subtle glowing orb highlight at top-right
+let glowColors = [
+    CGColor(red: 0.38, green: 0.82, blue: 1.0, alpha: 0.35),
+    CGColor(red: 0.38, green: 0.82, blue: 1.0, alpha: 0.0)
+] as CFArray
+if let glowGrad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
+    ctx.drawRadialGradient(
+        glowGrad,
+        startCenter: CGPoint(x: 820, y: 830),
+        startRadius: 20,
+        endCenter: CGPoint(x: 820, y: 830),
+        endRadius: 460,
+        options: []
+    )
+}
+
+// 2. Crisp White Notebook Sheet Card
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -18), blur: 36, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.25))
-ctx.setFillColor(CGColor(red: 1.0, green: 0.985, blue: 0.93, alpha: 1.0))
-ctx.addPath(cardPath)
+ctx.setShadow(offset: CGSize(width: 0, height: -20), blur: 44, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.36))
+let sheetRect = CGRect(x: 146, y: 148, width: 732, height: 728)
+let sheetPath = CGPath(roundedRect: sheetRect, cornerWidth: 96, cornerHeight: 96, transform: nil)
+ctx.setFillColor(CGColor(red: 0.99, green: 0.995, blue: 1.0, alpha: 1.0))
+ctx.addPath(sheetPath)
 ctx.fillPath()
 ctx.restoreGState()
 
-// Ruled lines on notebook card
-ctx.setStrokeColor(CGColor(red: 0.72, green: 0.84, blue: 0.95, alpha: 0.8))
-ctx.setLineWidth(6)
-for i in 0..<6 {
-    let y = CGFloat(290 + i * 86)
-    ctx.move(to: CGPoint(x: 260, y: y))
-    ctx.addLine(to: CGPoint(x: 764, y: y))
-    ctx.strokePath()
+// Subtle grid lines inside top of notebook card
+ctx.saveGState()
+ctx.addPath(sheetPath)
+ctx.clip()
+ctx.setStrokeColor(CGColor(red: 0.84, green: 0.89, blue: 0.96, alpha: 0.7))
+ctx.setLineWidth(3)
+for gx in stride(from: 210, through: 830, by: 62) {
+    ctx.move(to: CGPoint(x: gx, y: 148))
+    ctx.addLine(to: CGPoint(x: gx, y: 876))
 }
-
-// Stylized calligraphic fountain pen nib / stroke
-ctx.setStrokeColor(CGColor(red: 0.07, green: 0.35, blue: 0.82, alpha: 1.0))
-ctx.setLineCap(.round)
-ctx.setLineWidth(26)
-ctx.move(to: CGPoint(x: 295, y: 550))
-ctx.addCurve(to: CGPoint(x: 675, y: 630), control1: CGPoint(x: 410, y: 700), control2: CGPoint(x: 530, y: 460))
+for gy in stride(from: 210, through: 830, by: 62) {
+    ctx.move(to: CGPoint(x: 146, y: gy))
+    ctx.addLine(to: CGPoint(x: 878, y: gy))
+}
 ctx.strokePath()
 
-// Stylus body diagonal
-ctx.saveGState()
-ctx.translateBy(x: 685, y: 420)
-ctx.rotate(by: -0.68)
-let penBody = CGPath(roundedRect: CGRect(x: -28, y: -180, width: 56, height: 380), cornerWidth: 26, cornerHeight: 26, transform: nil)
-ctx.setFillColor(CGColor(red: 0.14, green: 0.18, blue: 0.28, alpha: 1.0))
-ctx.addPath(penBody)
-ctx.fillPath()
-
-ctx.setFillColor(CGColor(red: 0.98, green: 0.76, blue: 0.18, alpha: 1.0))
-ctx.move(to: CGPoint(x: -24, y: -180))
-ctx.addLine(to: CGPoint(x: 24, y: -180))
-ctx.addLine(to: CGPoint(x: 0, y: -245))
-ctx.closePath()
-ctx.fillPath()
+// Left blue notebook spine accent bar
+ctx.setFillColor(CGColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1.0))
+ctx.fill(CGRect(x: 146, y: 148, width: 42, height: 728))
 ctx.restoreGState()
 
-if let cgImage = ctx.makeImage() {
-    let bitmapRep = NSBitmapImageRep(cgImage: cgImage)
-    if let pngData = bitmapRep.representation(using: .png, properties: [:]) {
-        let outputPath = CommandLine.arguments.count > 1
-            ? CommandLine.arguments[1]
-            : "ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png"
-        try pngData.write(to: URL(fileURLWithPath: outputPath))
-        print("Generated AppIcon at \(outputPath)")
-    }
+// 3. Fountain Nib Dynamic Swoosh Curve
+ctx.saveGState()
+ctx.setStrokeColor(CGColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 0.95))
+ctx.setLineCap(.round)
+ctx.setLineWidth(20)
+ctx.move(to: CGPoint(x: 260, y: 318))
+ctx.addCurve(
+    to: CGPoint(x: 785, y: 345),
+    control1: CGPoint(x: 420, y: 250),
+    control2: CGPoint(x: 615, y: 395)
+)
+ctx.strokePath()
+ctx.restoreGState()
+
+// 4. Bold "GRSY" Monogram Typography + "NOTES" Sub-label
+let paragraph = NSMutableParagraphStyle()
+paragraph.alignment = .center
+
+let grsyAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 196, weight: .black),
+    .foregroundColor: NSColor(calibratedRed: 0.05, green: 0.14, blue: 0.34, alpha: 1.0),
+    .kern: -4.0,
+    .paragraphStyle: paragraph
+]
+let grsyStr = NSAttributedString(string: "GRSY", attributes: grsyAttrs)
+grsyStr.draw(in: NSRect(x: 168, y: 465, width: 710, height: 235))
+
+let notesAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 64, weight: .bold),
+    .foregroundColor: NSColor(calibratedRed: 0.0, green: 0.48, blue: 1.0, alpha: 1.0),
+    .kern: 18.0,
+    .paragraphStyle: paragraph
+]
+let notesStr = NSAttributedString(string: "NOTES", attributes: notesAttrs)
+notesStr.draw(in: NSRect(x: 185, y: 382, width: 690, height: 86))
+
+image.unlockFocus()
+
+guard let tiffData = image.tiffRepresentation,
+      let bitmap = NSBitmapImageRep(data: tiffData),
+      let pngData = bitmap.representation(using: .png, properties: [:]) else {
+    exit(1)
 }
+
+let outputPath = CommandLine.arguments.count > 1
+    ? CommandLine.arguments[1]
+    : "ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png"
+
+try pngData.write(to: URL(fileURLWithPath: outputPath))
+print("Generated GRSY Notes AppIcon at \(outputPath)")

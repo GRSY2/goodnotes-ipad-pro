@@ -1,9 +1,9 @@
 {
-  "appId": "com.mete.goodnotespro",
-  "appName": "GoodNotes Pro",
+  "appId": "com.grsy.notes",
+  "appName": "GRSY Notes",
   "webDir": "www",
   "bundledWebRuntime": false,
-  "backgroundColor": "#F2F4F8",
+  "backgroundColor": "#F2F2F7",
   "ios": {
     "contentInset": "never",
     "allowsLinkPreview": false,

@@ -13,7 +13,7 @@ function hash2d(x, y) {
 // Smoothly stamp variable-width circular dabs along quadratic spline so strokes look silky & organic
 function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
   if (pts.length === 1) {
-    const r = Math.max(0.6, widthFn(pts[0], pts[0], 0, 1) * 0.5);
+    const r = Math.max(0.08, widthFn(pts[0], pts[0], 0, 1) * 0.5);
     ctx.beginPath();
     ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -35,7 +35,7 @@ function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
     const curW = prevW * 0.58 + targetW * 0.42;
 
     const chord = Math.hypot(curMid.x - prevMid.x, curMid.y - prevMid.y);
-    const stepPx = Math.max(0.65, Math.min(curW, prevW) * 0.24);
+    const stepPx = Math.max(0.18, Math.min(curW, prevW) * 0.24);
     const steps = Math.max(1, Math.ceil(chord / stepPx));
 
     for (let s = 0; s <= steps; s++) {
@@ -45,7 +45,7 @@ function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
       const x = mt * mt * prevMid.x + 2 * mt * t * p0.x + t * t * curMid.x;
       const y = mt * mt * prevMid.y + 2 * mt * t * p0.y + t * t * curMid.y;
       const w = prevW + (curW - prevW) * t;
-      const r = Math.max(0.45, w * 0.5);
+      const r = Math.max(0.08, w * 0.5);
 
       if (pointCallback) {
         pointCallback(ctx, x, y, r);
@@ -142,15 +142,13 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
       // Chisel nib physics: strokes perpendicular to nib are wide, strokes parallel are thin hairlines!
       const nibFactor = 0.30 + 1.18 * Math.abs(Math.sin(moveAngle - nibAngle));
-      // Fast strokes thin slightly; slow deliberate strokes deposit richer ink
-      const velocityFactor = Math.max(0.72, Math.min(1.22, 1.18 - dist * 0.016));
-      // Apple Pencil pressure flexes the nib tines
+      const normDist = dist / Math.max(0.35, baseSize * 0.33);
+      const velocityFactor = Math.max(0.72, Math.min(1.22, 1.18 - normDist * 0.016));
       const pressure = p1.p ?? 0.5;
       const pressureFactor = 0.65 + pressure * 0.85;
-      // Tiny ink pool at start of stroke
       const entryPool = idx <= 1 ? 1.08 : 1.0;
 
-      return Math.max(0.7, baseSize * nibFactor * velocityFactor * pressureFactor * entryPool);
+      return Math.max(0.12, baseSize * nibFactor * velocityFactor * pressureFactor * entryPool);
     });
 
     ctx.restore();
@@ -164,13 +162,12 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
     renderVariableWidthSpline(ctx, pts, (p0, p1, idx, total) => {
       const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const normDist = dist / Math.max(0.35, baseSize * 0.33);
       const pressure = p1.p ?? 0.5;
 
-      // High dynamic range pressure + inverse speed swell (slow curves swell thick, fast flicks thin!)
-      const speedSwell = Math.max(0.24, Math.min(2.05, 1.88 - dist * 0.055));
+      const speedSwell = Math.max(0.24, Math.min(2.05, 1.88 - normDist * 0.055));
       const pressureSwell = 0.35 + Math.pow(pressure, 1.25) * 1.95;
 
-      // Entry & Exit brush tip taper so flicks end in a sharp needle tip!
       let taper = 1.0;
       if (total > 4) {
         if (idx < 3) taper = 0.35 + (idx / 3) * 0.65;
@@ -178,7 +175,7 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
         if (remain < 5) taper = Math.min(taper, 0.14 + (remain / 5) * 0.86);
       }
 
-      return Math.max(0.55, baseSize * 1.25 * speedSwell * pressureSwell * taper);
+      return Math.max(0.12, baseSize * 1.25 * speedSwell * pressureSwell * taper);
     });
 
     ctx.restore();
@@ -195,7 +192,7 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
       pts,
       (p0, p1) => {
         const pressure = p1.p ?? 0.5;
-        return Math.max(1.2, baseSize * (0.78 + pressure * 0.65));
+        return Math.max(0.18, baseSize * (0.78 + pressure * 0.65));
       },
       (c, x, y, r) => {
         // Deterministic paper grain scatter around core
@@ -218,10 +215,12 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 // ==================== SCRIBBLE-TO-ERASE (KARALAYINCA SİL) ENGINE ====================
 
 // Detects if a drawn stroke is a back-and-forth scratch-out / scribble gesture
-export function detectScribbleGesture(points) {
+export function detectScribbleGesture(points, zoomLevel = 1) {
   if (!points || points.length < 12) return null;
+  const invZ = 1 / Math.max(1, zoomLevel);
+  const minStep = 6.5 * invZ;
 
-  // Resample points at >= 7px spacing to filter micro-jitter
+  // Resample points scaled by zoom so micro-notes at 3x-5x zoom work identically
   const clean = [points[0]];
   let minX = points[0].x, maxX = points[0].x;
   let minY = points[0].y, maxY = points[0].y;
@@ -231,7 +230,7 @@ export function detectScribbleGesture(points) {
     const p = points[i];
     const last = clean[clean.length - 1];
     const d = Math.hypot(p.x - last.x, p.y - last.y);
-    if (d >= 7) {
+    if (d >= minStep) {
       clean.push(p);
       pathLen += d;
       if (p.x < minX) minX = p.x;
@@ -245,7 +244,7 @@ export function detectScribbleGesture(points) {
   const w = maxX - minX;
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
-  if (diag < 16) return null;
+  if (diag < 15 * invZ) return null;
 
   // Count sharp back-and-forth direction reversals (> 108 degrees turn)
   let reversals = 0;
@@ -263,21 +262,21 @@ export function detectScribbleGesture(points) {
 
     if (len1 > 0 && len2 > 0) {
       const cosAngle = (vx1 * vx2 + vy1 * vy2) / (len1 * len2);
-      // cosAngle < -0.32 means the pen sharply reversed direction (> ~109°)
-      if (cosAngle < -0.32 && distSinceLastReversal >= 11) {
+      if (cosAngle < -0.32 && distSinceLastReversal >= 10.5 * invZ) {
         reversals++;
         distSinceLastReversal = 0;
       }
     }
   }
 
-  const density = pathLen / Math.max(diag, 20);
+  const density = pathLen / Math.max(diag, 18 * invZ);
+  const pad = 12 * invZ;
 
-  // Authentic scratch-out: at least 3 sharp reversals back-and-forth with dense overlap
   if ((reversals >= 3 && density >= 1.95) || (reversals >= 4 && density >= 1.65)) {
     return {
       cleanPoints: clean,
-      bounds: { minX: minX - 12, maxX: maxX + 12, minY: minY - 12, maxY: maxY + 12 }
+      invZ,
+      bounds: { minX: minX - pad, maxX: maxX + pad, minY: minY - pad, maxY: maxY + pad }
     };
   }
 
@@ -287,8 +286,8 @@ export function detectScribbleGesture(points) {
 // Erases underlying strokes & shapes covered by a scribble gesture. Returns true if anything was erased.
 export function applyScribbleErase(page, scribbleInfo) {
   if (!page || !scribbleInfo) return false;
-  const { cleanPoints, bounds } = scribbleInfo;
-  const hitRadius = 15;
+  const { cleanPoints, bounds, invZ = 1 } = scribbleInfo;
+  const hitRadius = 15 * invZ;
   let erasedAny = false;
 
   const isPointNearScribble = (pt) => {
@@ -329,7 +328,7 @@ export function applyScribbleErase(page, scribbleInfo) {
     }
     const strokeSpan = Math.hypot(sMaxX - sMinX, sMaxY - sMinY);
 
-    if (strokeSpan < 220 || hitCount / s.points.length >= 0.22) {
+    if (strokeSpan < 220 * invZ || hitCount / s.points.length >= 0.22) {
       // Whole letter/word stroke vanishes cleanly
       continue;
     }

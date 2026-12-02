@@ -36,10 +36,11 @@ jobs:
           npx cap sync ios
           node scripts/configure-ios.mjs
           if [ -d "ios/App/App/Assets.xcassets/AppIcon.appiconset" ]; then
-            ICON_FILE=$(find ios/App/App/Assets.xcassets/AppIcon.appiconset -name "*.png" | head -n 1)
-            if [ -n "$ICON_FILE" ]; then
-              swift scripts/generate-icon.swift "$ICON_FILE"
-            fi
+            for ICON_FILE in ios/App/App/Assets.xcassets/AppIcon.appiconset/*.png; do
+              if [ -f "$ICON_FILE" ]; then
+                swift scripts/generate-icon.swift "$ICON_FILE"
+              fi
+            done
           fi
 
       - name: Install CocoaPods (if needed)
@@ -84,11 +85,11 @@ jobs:
           mkdir -p build/Payload
           cp -R build/App.xcarchive/Products/Applications/App.app build/Payload/
           cd build
-          zip -qry GoodNotesPro-Unsigned.ipa Payload
+          zip -qry GRSY-Notes-Unsigned.ipa Payload
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GoodNotesPro-Sideloadly-IPA-${{ matrix.os }}
-          path: build/GoodNotesPro-Unsigned.ipa
+          name: GRSY-Notes-Sideloadly-IPA-${{ matrix.os }}
+          path: build/GRSY-Notes-Unsigned.ipa
           retention-days: 30

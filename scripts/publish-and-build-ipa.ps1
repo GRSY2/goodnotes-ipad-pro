@@ -60,7 +60,7 @@ foreach ($f in $allFiles) {
 
 $newTree = Invoke-GhJson "repos/$owner/$repoName/git/trees" "POST" @{ tree = $treeItems }
 $newCommit = Invoke-GhJson "repos/$owner/$repoName/git/commits" "POST" @{
-  message = "Multi-pool macOS IPA build (macos-15, macos-15-intel, macos-26)"
+  message = "GRSY Notes v2.0.0: Pinch-to-zoom, zoom-scaled micro ink, iCloud Drive backup & GRSY logo"
   tree    = $newTree.sha
   parents = @($parentSha)
 }
@@ -87,7 +87,7 @@ while ($true) {
     if ($j.status -ne "completed") { $allDone = $false }
     if ($j.status -eq "completed" -and $j.conclusion -eq "success") {
       if ($j.name -match '\((.+)\)') {
-        $winningArtifact = "GoodNotesPro-Sideloadly-IPA-$($Matches[1])"
+        $winningArtifact = "GRSY-Notes-Sideloadly-IPA-$($Matches[1])"
       }
       break
     }
@@ -104,7 +104,7 @@ while ($true) {
   }
 }
 
-$existingIpa = Join-Path $projectRoot "GoodNotesPro-Unsigned.ipa"
+$existingIpa = Join-Path $projectRoot "GRSY-Notes-Unsigned.ipa"
 if (Test-Path $existingIpa) { Remove-Item $existingIpa -Force }
 
 & $gh run download $runId -R "$owner/$repoName" -n $winningArtifact -D $projectRoot
