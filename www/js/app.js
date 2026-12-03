@@ -163,6 +163,8 @@ class GoodNotesApp {
     this.isDrawing = false;
     this.drawingPageIndex = 0;
     this.activePointerId = null;
+    this.activePointerType = null;
+    this.lastPenEventAt = 0;
     this.pointerDownPos = null;
     this.currentStroke = null;
     this.currentTape = null;
@@ -209,6 +211,7 @@ class GoodNotesApp {
     this.icloudBackup = new ICloudBackupService(db);
     this.playbackHighlightMs = null;
 
+    this.dirtyNotebookSave = false;
     this.saveDebounce = null;
   }
 
@@ -227,6 +230,15 @@ class GoodNotesApp {
     this.renderContextualRightGroup();
     this.renderLibrary();
     this.icloudBackup.scheduleAutoMirror();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && this.dirtyNotebookSave) {
+        this.saveActiveNotebook();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (this.dirtyNotebookSave) this.saveActiveNotebook();
+    });
   }
 
   async reloadLibraryData() {
@@ -1824,6 +1836,59 @@ class GoodNotesApp {
     }
   }
 
+  // O(1) incremental draw on pen/shape lift — avoids re-rendering all historical strokes on rapid writing
+  commitStrokeIncremental(pageIndex, stroke) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view || !stroke) return;
+    const canSee = !this.isItemLayerVisible || this.isItemLayerVisible(page, stroke.layerId);
+    if (canSee) {
+      const dim = getPageDimensions(page.orientation);
+      const dpr = view.renderedDpr || (view.inkCanvas.width / dim.width) || 2;
+      if (stroke.tool === 'highlighter' && !stroke.overInk) {
+        const hctx = view.hlCanvas.getContext('2d');
+        hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawStroke(hctx, stroke, this.playbackHighlightMs);
+      } else {
+        const ictx = view.inkCanvas.getContext('2d');
+        ictx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawStroke(ictx, stroke, this.playbackHighlightMs);
+        if (page.tapes?.length) {
+          for (const tp of page.tapes) {
+            if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(ictx, tp);
+          }
+        }
+      }
+    }
+    this.redrawPageInteraction(pageIndex);
+    if (this.zoomWindowOpen && pageIndex === this.currentPageIndex) {
+      this.renderZoomWindowCanvas();
+    }
+  }
+
+  commitShapeIncremental(pageIndex, shape) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view || !shape) return;
+    const canSee = !this.isItemLayerVisible || this.isItemLayerVisible(page, shape.layerId);
+    if (canSee) {
+      const dim = getPageDimensions(page.orientation);
+      const dpr = view.renderedDpr || (view.inkCanvas.width / dim.width) || 2;
+      const ictx = view.inkCanvas.getContext('2d');
+      ictx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawShape(ictx, shape);
+      if (page.tapes?.length) {
+        for (const tp of page.tapes) {
+          if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(ictx, tp);
+        }
+      }
+    }
+    this.redrawPageInteraction(pageIndex);
+    if (this.zoomWindowOpen && pageIndex === this.currentPageIndex) {
+      this.renderZoomWindowCanvas();
+    }
+  }
+
   redrawPageInteraction(pageIndex) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
@@ -1832,10 +1897,40 @@ class GoodNotesApp {
     const dpr = view.renderedDpr || (view.interCanvas.width / dim.width) || 2;
     const ctx = view.interCanvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, dim.width, dim.height);
+
+    const hasOverlay = !!(
+      (this.currentTape && this.drawingPageIndex === pageIndex) ||
+      (this.lassoPoints.length > 1 && this.selectionPageIndex === pageIndex) ||
+      (this.selection?.bounds && this.selectionPageIndex === pageIndex) ||
+      this.laserPageIndex === pageIndex
+    );
+
+    if (view.interDirtyRect && !hasOverlay) {
+      const r = view.interDirtyRect;
+      ctx.clearRect(r.x, r.y, r.w, r.h);
+    } else {
+      ctx.clearRect(0, 0, dim.width, dim.height);
+    }
+    view.interDirtyRect = null;
 
     if (this.currentStroke && this.drawingPageIndex === pageIndex) {
       drawStroke(ctx, this.currentStroke);
+      if (!hasOverlay) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const pt of this.currentStroke.points) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        const pad = Math.max(18, (this.currentStroke.size || 4) * 3.5);
+        view.interDirtyRect = {
+          x: Math.max(0, minX - pad),
+          y: Math.max(0, minY - pad),
+          w: (maxX - minX) + pad * 2,
+          h: (maxY - minY) + pad * 2
+        };
+      }
     }
 
     if (this.currentTape && this.drawingPageIndex === pageIndex) {
@@ -2255,17 +2350,25 @@ class GoodNotesApp {
 
     this.viewport.addEventListener('touchstart', (e) => {
       if (!this.activeNotebook) return;
-      if (e.touches.length >= 2) {
+      const touches = Array.from(e.touches);
+      const hasStylus = touches.some((t) => t.touchType === 'stylus');
+      const penActiveRecently = (this.isDrawing && this.activePointerType === 'pen') || (performance.now() - this.lastPenEventAt < 450);
+      if (hasStylus || penActiveRecently) {
+        this.pinchState = null;
+        return;
+      }
+      const directTouches = touches.filter((t) => t.touchType !== 'stylus');
+      if (directTouches.length >= 2) {
         e.preventDefault();
-        // Cancel any single-finger pan or accidental touch stroke immediately
+        // Cancel any single-finger pan or accidental non-pen touch stroke immediately
         this.touchPointers.clear();
-        if (this.isDrawing && this.currentStroke && this.currentStroke.points.length < 4) {
+        if (this.isDrawing && this.activePointerType !== 'pen' && this.currentStroke && this.currentStroke.points.length < 4) {
           this.currentStroke = null;
           this.isDrawing = false;
           this.redrawPageInteraction(this.drawingPageIndex);
         }
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
+        const t0 = directTouches[0];
+        const t1 = directTouches[1];
         const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
         const midX = (t0.clientX + t1.clientX) * 0.5;
         const midY = (t0.clientY + t1.clientY) * 0.5;
@@ -2274,7 +2377,7 @@ class GoodNotesApp {
           lastMidX: midX,
           lastMidY: midY,
           moved: false,
-          maxFingers: e.touches.length,
+          maxFingers: directTouches.length,
           startedAt: Date.now()
         };
       }
@@ -2282,10 +2385,16 @@ class GoodNotesApp {
 
     this.viewport.addEventListener('touchmove', (e) => {
       if (!this.activeNotebook || !this.pinchState) return;
-      if (e.touches.length >= 2) {
+      const touches = Array.from(e.touches);
+      if (touches.some((t) => t.touchType === 'stylus') || (this.isDrawing && this.activePointerType === 'pen')) {
+        this.pinchState = null;
+        return;
+      }
+      const directTouches = touches.filter((t) => t.touchType !== 'stylus');
+      if (directTouches.length >= 2) {
         e.preventDefault();
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
+        const t0 = directTouches[0];
+        const t1 = directTouches[1];
         const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
         const midX = (t0.clientX + t1.clientX) * 0.5;
         const midY = (t0.clientY + t1.clientY) * 0.5;
@@ -2306,7 +2415,7 @@ class GoodNotesApp {
         this.pinchState.lastDist = dist;
         this.pinchState.lastMidX = midX;
         this.pinchState.lastMidY = midY;
-        this.pinchState.maxFingers = Math.max(this.pinchState.maxFingers, e.touches.length);
+        this.pinchState.maxFingers = Math.max(this.pinchState.maxFingers, directTouches.length);
       }
     }, { passive: false });
 
@@ -2346,20 +2455,33 @@ class GoodNotesApp {
   }
 
   // ==================== UNDO / REDO & PERSISTENCE ====================
-  pushUndoSnapshot(pageIndex = this.currentPageIndex) {
+  snapshotPageState(page, deepGeometry = false) {
+    const strokes = deepGeometry
+      ? (page.strokes || []).map((s) => ({ ...s, points: s.points ? s.points.map((p) => ({ ...p })) : [] }))
+      : (page.strokes || []).slice();
+    const shapes = deepGeometry
+      ? (page.shapes || []).map((sh) => ({ ...sh, vertices: sh.vertices ? sh.vertices.map((v) => ({ ...v })) : undefined }))
+      : (page.shapes || []).slice();
+    const tapes = (page.tapes || []).map((tp) => (
+      deepGeometry && tp.points ? { ...tp, points: tp.points.map((p) => ({ ...p })) } : { ...tp }
+    ));
+    return {
+      strokes,
+      shapes,
+      tapes,
+      texts: (page.texts || []).map((t) => ({ ...t })),
+      tables: page.tables?.length ? structuredClone(page.tables) : [],
+      images: (page.images || []).map((im) => ({ ...im }))
+    };
+  }
+
+  pushUndoSnapshot(pageIndex = this.currentPageIndex, deepGeometry = false) {
     const page = this.getPage(pageIndex);
     if (!page) return;
     const key = page.id;
     if (!this.undoStacks.has(key)) this.undoStacks.set(key, []);
     const stack = this.undoStacks.get(key);
-    stack.push(structuredClone({
-      strokes: page.strokes,
-      shapes: page.shapes,
-      tapes: page.tapes || [],
-      texts: page.texts,
-      tables: page.tables || [],
-      images: page.images
-    }));
+    stack.push(this.snapshotPageState(page, deepGeometry));
     if (stack.length > 35) stack.shift();
     this.redoStacks.set(key, []);
   }
@@ -2374,15 +2496,15 @@ class GoodNotesApp {
       return;
     }
     const redo = this.redoStacks.get(page.id) || [];
-    redo.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, tables: page.tables || [], images: page.images }));
+    redo.push(this.snapshotPageState(page, true));
     this.redoStacks.set(page.id, redo);
 
-    const prev = stack.pop();
+    const prev = this.snapshotPageState(stack.pop(), false);
     page.strokes = prev.strokes;
     page.shapes = prev.shapes;
-    page.tapes = prev.tapes || [];
+    page.tapes = prev.tapes;
     page.texts = prev.texts;
-    page.tables = prev.tables || [];
+    page.tables = prev.tables;
     page.images = prev.images;
     this.clearSelection();
     this.redrawPageInk(idx);
@@ -2400,15 +2522,15 @@ class GoodNotesApp {
       return;
     }
     const stack = this.undoStacks.get(page.id) || [];
-    stack.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, tables: page.tables || [], images: page.images }));
+    stack.push(this.snapshotPageState(page, true));
     this.undoStacks.set(page.id, stack);
 
-    const next = redo.pop();
+    const next = this.snapshotPageState(redo.pop(), false);
     page.strokes = next.strokes;
     page.shapes = next.shapes;
-    page.tapes = next.tapes || [];
+    page.tapes = next.tapes;
     page.texts = next.texts;
-    page.tables = next.tables || [];
+    page.tables = next.tables;
     page.images = next.images;
     this.clearSelection();
     this.redrawPageInk(idx);
@@ -2417,11 +2539,21 @@ class GoodNotesApp {
   }
 
   scheduleSave() {
+    this.dirtyNotebookSave = true;
     clearTimeout(this.saveDebounce);
-    this.saveDebounce = setTimeout(() => this.saveActiveNotebook(), 420);
+    const tryFlush = () => {
+      if (this.isDrawing || this.isZoomDrawing || (performance.now() - this.lastPenEventAt < 1400)) {
+        this.saveDebounce = setTimeout(tryFlush, 1200);
+        return;
+      }
+      this.saveActiveNotebook();
+    };
+    this.saveDebounce = setTimeout(tryFlush, 1800);
   }
 
   async saveActiveNotebook() {
+    clearTimeout(this.saveDebounce);
+    this.dirtyNotebookSave = false;
     if (!this.activeNotebook) return;
     this.activeNotebook.updatedAt = Date.now();
     await db.put('notebooks', this.activeNotebook);
@@ -3747,19 +3879,35 @@ class GoodNotesApp {
 
   bindSinglePageCanvasEvents(view) {
     const ic = view.interCanvas;
+    let cachedRect = null;
+    let cachedDim = null;
+
+    const refreshCachedBounds = () => {
+      const page = this.getPage(view.pageIndex);
+      cachedDim = getPageDimensions(page?.orientation || 'portrait');
+      cachedRect = ic.getBoundingClientRect();
+    };
 
     const toPageCoords = (clientX, clientY) => {
-      const page = this.getPage(view.pageIndex);
-      const dim = getPageDimensions(page?.orientation || 'portrait');
-      const rect = ic.getBoundingClientRect();
+      if (!cachedRect || !cachedRect.width || !cachedDim) refreshCachedBounds();
       return {
-        x: ((clientX - rect.left) / rect.width) * dim.width,
-        y: ((clientY - rect.top) / rect.height) * dim.height
+        x: ((clientX - cachedRect.left) / cachedRect.width) * cachedDim.width,
+        y: ((clientY - cachedRect.top) / cachedRect.height) * cachedDim.height
       };
     };
 
+    // Prevent WebKit double-tap / long-press callout delay on rapid Apple Pencil strokes
+    ic.addEventListener('touchstart', (te) => {
+      for (let i = 0; i < te.changedTouches.length; i++) {
+        if (te.changedTouches[i].touchType === 'stylus') {
+          te.preventDefault();
+          break;
+        }
+      }
+    }, { passive: false });
+
     ic.addEventListener('pointerdown', (e) => {
-      this.closePopover();
+      if (!this.popover.classList.contains('hidden')) this.closePopover();
       const pageIndex = view.pageIndex;
       if (this.currentPageIndex !== pageIndex) {
         this.currentPageIndex = pageIndex;
@@ -3767,12 +3915,18 @@ class GoodNotesApp {
         this.attachZoomTargetToCurrentPage();
       }
 
+      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
+      refreshCachedBounds();
       const pt = toPageCoords(e.clientX, e.clientY);
       this.pointerDownPos = { clientX: e.clientX, clientY: e.clientY, pt };
       const isTouch = e.pointerType === 'touch';
 
       // iPad Standard: Finger ('touch') ALWAYS pans & pinches (never accidentally draws!); Reading Mode also pans
       if (this.readOnly || (isTouch && this.applePencilOnly)) {
+        // Palm rejection: ignore stray palm touches while Apple Pencil is writing or between rapid consecutive strokes
+        if (!this.readOnly && isTouch && ((this.isDrawing && this.activePointerType === 'pen') || (performance.now() - this.lastPenEventAt < 580))) {
+          return;
+        }
         if (this.pinchState) return;
         ic.setPointerCapture(e.pointerId);
         this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, prevX: e.clientX, prevY: e.clientY, pt });
@@ -3792,6 +3946,20 @@ class GoodNotesApp {
       }
 
       e.preventDefault();
+      // If ultra-fast stroke overlap occurred before previous pointerup finished, flush previous stroke cleanly
+      if (this.isDrawing && this.currentStroke) {
+        const prevIdx = this.drawingPageIndex;
+        const prevPage = this.getPage(prevIdx);
+        const strayStroke = this.currentStroke;
+        this.currentStroke = null;
+        this.isDrawing = false;
+        clearTimeout(this.holdTimer);
+        if (prevPage) {
+          prevPage.strokes.push(strayStroke);
+          this.commitStrokeIncremental(prevIdx, strayStroke);
+        }
+      }
+      this.activePointerType = e.pointerType || 'mouse';
       ic.setPointerCapture(e.pointerId);
 
       // Audio playback stroke timestamp seek
@@ -3841,7 +4009,7 @@ class GoodNotesApp {
         if (this.selection?.bounds && this.selectionPageIndex === pageIndex) {
           const b = this.selection.bounds;
           if (Math.hypot(pt.x - (b.x + b.w), pt.y - (b.y + b.h)) <= 18) {
-            this.pushUndoSnapshot(pageIndex);
+            this.pushUndoSnapshot(pageIndex, true);
             this.lassoDragMode = 'resize';
             this.lassoDragStart = { x: pt.x, y: pt.y };
             this.isDrawing = true;
@@ -3852,7 +4020,7 @@ class GoodNotesApp {
           if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) {
             // Tapping inside selection toggles/shows the 7-action capsule; dragging moves it!
             this.lassoPill.classList.remove('hidden');
-            this.pushUndoSnapshot(pageIndex);
+            this.pushUndoSnapshot(pageIndex, true);
             this.lassoDragMode = 'move';
             this.lassoDragStart = { x: pt.x, y: pt.y };
             this.isDrawing = true;
@@ -3973,9 +4141,11 @@ class GoodNotesApp {
 
       if (!this.isDrawing || e.pointerId !== this.activePointerId || this.drawingPageIndex !== pageIndex) return;
       e.preventDefault();
+      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
 
       const rawEvents = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       const events = rawEvents.length > 0 ? rawEvents : [e];
+      const minDelta = 0.3 / Math.max(1, this.zoomLevel);
 
       for (const ev of events) {
         const pt = toPageCoords(ev.clientX, ev.clientY);
@@ -4023,14 +4193,16 @@ class GoodNotesApp {
           const pressure = ev.pointerType === 'pen' ? (ev.pressure || 0.5) : 0.5;
           const rulerRes = snapPointToRuler(pt, this.ruler);
           let nextPt = { x: rulerRes.pt.x, y: rulerRes.pt.y, p: pressure };
+          const prevPt = this.currentStroke.points[this.currentStroke.points.length - 1];
           if (!rulerRes.snapped) {
-            const prevPt = this.currentStroke.points[this.currentStroke.points.length - 1];
             nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0.32);
           } else {
             const badge = document.getElementById('ruler-angle-badge');
             if (badge && rulerRes.cmValue !== null) badge.textContent = `${Math.round(this.ruler.angleDeg)}° • ${rulerRes.cmValue} cm`;
           }
-          this.currentStroke.points.push(nextPt);
+          if (!prevPt || Math.hypot(nextPt.x - prevPt.x, nextPt.y - prevPt.y) >= minDelta) {
+            this.currentStroke.points.push(nextPt);
+          }
 
           if (this.holdToShape && !rulerRes.snapped && this.activeTool !== 'shape') {
             if (!this.lastMovePt || Math.hypot(pt.x - this.lastMovePt.x, pt.y - this.lastMovePt.y) > 3.2) {
@@ -4077,6 +4249,14 @@ class GoodNotesApp {
       clearTimeout(this.holdTimer);
       this.isDrawing = false;
       this.activePointerId = null;
+      this.activePointerType = null;
+      cachedRect = null;
+      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
+      try {
+        if (ic.hasPointerCapture(e.pointerId)) ic.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
 
       const page = this.getPage(pageIndex);
       if (!page) return;
@@ -4164,15 +4344,16 @@ class GoodNotesApp {
           if (snapped) {
             page.shapes.push(snapped);
             this.currentStroke = null;
-            this.redrawPageInk(pageIndex);
+            this.commitShapeIncremental(pageIndex, snapped);
             this.scheduleSave();
             return;
           }
         }
 
-        page.strokes.push(this.currentStroke);
+        const committedStroke = this.currentStroke;
+        page.strokes.push(committedStroke);
         this.currentStroke = null;
-        this.redrawPageInk(pageIndex);
+        this.commitStrokeIncremental(pageIndex, committedStroke);
         this.scheduleSave();
       }
     };
@@ -4197,7 +4378,9 @@ class GoodNotesApp {
       page.shapes.push(snapped);
       this.currentStroke = null;
       this.isDrawing = false;
-      this.redrawPageInk(pageIndex);
+      this.activePointerId = null;
+      this.activePointerType = null;
+      this.commitShapeIncremental(pageIndex, snapped);
       this.scheduleSave();
     }
   }
@@ -4534,7 +4717,7 @@ class GoodNotesApp {
       this.popoverContent.querySelectorAll('[data-scale]').forEach((btn) => {
         btn.onclick = () => {
           const factor = Number(btn.dataset.scale);
-          this.pushUndoSnapshot(idx);
+          this.pushUndoSnapshot(idx, true);
           this.scaleSelectionTo(b.x + b.w * factor, b.y + b.h * factor);
           this.renderPageDomOverlays(idx);
           this.scheduleSave();
@@ -4546,7 +4729,7 @@ class GoodNotesApp {
           const rad = (Number(btn.dataset.rot) * Math.PI) / 180;
           const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
           const cos = Math.cos(rad), sin = Math.sin(rad);
-          this.pushUndoSnapshot(idx);
+          this.pushUndoSnapshot(idx, true);
           for (const s of page.strokes) {
             if (!this.selection.strokes.has(s.id)) continue;
             for (const p of s.points) {
@@ -4569,7 +4752,7 @@ class GoodNotesApp {
     // 5. Renk Değiştir (Change Color)
     if (act === 'color') {
       this.openCustomColorCallbackPopover(anchorBtn, this.getActiveColor(), (hex) => {
-        this.pushUndoSnapshot(idx);
+        this.pushUndoSnapshot(idx, true);
         for (const s of page.strokes) if (this.selection.strokes.has(s.id)) s.color = hex;
         for (const sh of page.shapes) if (this.selection.shapes.has(sh.id)) sh.color = hex;
         for (const t of page.texts) if (this.selection.texts.has(t.id)) t.color = hex;
@@ -4766,6 +4949,7 @@ class GoodNotesApp {
 
     zc.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'touch' && this.applePencilOnly) return;
+      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
       e.preventDefault();
       zc.setPointerCapture(e.pointerId);
       const pt = toZoomPageCoords(e.clientX, e.clientY);
@@ -4796,6 +4980,7 @@ class GoodNotesApp {
 
     zc.addEventListener('pointermove', (e) => {
       if (!this.isZoomDrawing || !this.currentStroke) return;
+      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
       e.preventDefault();
       const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of (events.length ? events : [e])) {
@@ -4807,9 +4992,10 @@ class GoodNotesApp {
       this.renderZoomWindowCanvas();
     });
 
-    const endZoomStroke = () => {
+    const endZoomStroke = (ev) => {
       if (!this.isZoomDrawing) return;
       this.isZoomDrawing = false;
+      if (ev?.pointerType === 'pen') this.lastPenEventAt = performance.now();
       const idx = this.currentPageIndex;
       const page = this.getPage(idx);
       if (page && this.currentStroke) {
@@ -4823,9 +5009,10 @@ class GoodNotesApp {
             return;
           }
         }
-        page.strokes.push(this.currentStroke);
+        const committedStroke = this.currentStroke;
+        page.strokes.push(committedStroke);
         this.currentStroke = null;
-        this.redrawPageInk(idx);
+        this.commitStrokeIncremental(idx, committedStroke);
         this.scheduleSave();
       }
     };

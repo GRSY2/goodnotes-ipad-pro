@@ -884,7 +884,7 @@ export function installWorkspaceExtras(app) {
     if (!page || !app.selection) return false;
 
     if (act === 'restyle') {
-      app.pushUndoSnapshot(idx);
+      app.pushUndoSnapshot(idx, true);
       const selectedList = page.strokes.filter((s) => app.selection.strokes.has(s.id));
       const restyled = restyleHandwritingStrokes(selectedList);
       const mapById = new Map(restyled.map((s) => [s.id, s]));
@@ -909,7 +909,7 @@ export function installWorkspaceExtras(app) {
         265
       );
       const shiftBelow = (dy) => {
-        app.pushUndoSnapshot(idx);
+        app.pushUndoSnapshot(idx, true);
         for (const s of page.strokes) {
           if (s.points.every((p) => p.y >= splitY)) s.points.forEach((p) => { p.y += dy; });
         }

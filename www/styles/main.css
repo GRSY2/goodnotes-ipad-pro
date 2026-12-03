@@ -1046,6 +1046,9 @@ button {
   align-items: stretch;
   padding: 18px 18px 48px;
   -webkit-overflow-scrolling: touch;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* Yalnızca kaydırılırken görünen Sayfa X / Y Hapı */
@@ -1090,6 +1093,9 @@ button {
   background: #FFFFFF;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
   flex-shrink: 0;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .page-bookmark-corner {
@@ -1122,6 +1128,9 @@ button {
   pointer-events: auto;
   touch-action: none;
   cursor: crosshair;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* Aşağı Çekerek Yeni Sayfa Oluşturma Göstergesi */
@@ -1178,6 +1187,8 @@ button {
   word-break: break-word;
   line-height: 1.4;
   cursor: move;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .canvas-text-item:focus-within {
@@ -1849,6 +1860,8 @@ body.dark-ui.high-contrast {
   line-height: 1.55;
   padding: 3px 6px;
   border-radius: 6px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .doc-block-edit:focus {
@@ -2211,6 +2224,8 @@ body.dark-ui.high-contrast {
   vertical-align: middle;
   outline: none;
   word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .smart-table-cell.header-cell {

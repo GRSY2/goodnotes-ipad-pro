@@ -255,7 +255,7 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
 // Detects if a drawn stroke is a back-and-forth scratch-out / scribble gesture
 export function detectScribbleGesture(points, zoomLevel = 1) {
-  if (!points || points.length < 12) return null;
+  if (!points || points.length < 18) return null;
   const invZ = 1 / Math.max(1, zoomLevel);
   const minStep = 6.5 * invZ;
 
