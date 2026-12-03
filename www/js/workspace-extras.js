@@ -671,20 +671,57 @@ export function installWorkspaceExtras(app) {
   };
 
   // ==================== 7. CALENDAR & FLASHCARDS STUDY VIEWS ====================
+  const calNowInit = new Date();
+  app.calYear = calNowInit.getFullYear();
+  app.calMonth = calNowInit.getMonth();
+
+  app.isCalendarPlanner = (nb) => !!(
+    nb &&
+    (nb.docType === 'daily-planner' ||
+      nb.plannerDateKey ||
+      /^Günlük Plan\s*[—-]\s*\d{2}\.\d{2}\.\d{4}$/.test(nb.title || ''))
+  );
+
+  app.getPlannerDateKey = (nb) => {
+    if (!nb) return null;
+    if (nb.plannerDateKey) return nb.plannerDateKey;
+    const m = (nb.title || '').match(/^Günlük Plan\s*[—-]\s*(\d{2})\.(\d{2})\.(\d{4})$/);
+    return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+  };
+
+  app.hasPlannerContent = (nb) => !!(
+    nb?.pages?.some((p) =>
+      (p.strokes?.length || 0) > 0 ||
+      (p.texts?.length || 0) > 0 ||
+      (p.shapes?.length || 0) > 0 ||
+      (p.tables?.length || 0) > 0 ||
+      (p.images?.length || 0) > 0 ||
+      (p.tapes?.length || 0) > 0
+    )
+  );
+
   app.renderCalendarView = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
+    const today = new Date();
+    const year = app.calYear ?? today.getFullYear();
+    const month = app.calMonth ?? today.getMonth();
     const firstDay = (new Date(year, month, 1).getDay() + 6) % 7;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const monthTitle = now.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+    const monthTitle = new Date(year, month, 1).toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+    const isCurrentMonth = year === today.getFullYear() && month === today.getMonth();
 
     const wrap = document.createElement('div');
     wrap.style.gridColumn = '1 / -1';
     wrap.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-        <h2 style="margin:0;font-size:19px;text-transform:capitalize;">📅 ${monthTitle}</h2>
-        <button class="hig-btn-primary" id="cal-new-daily">＋ Bugün İçin Planlayıcı Aç</button>
+      <div class="cal-nav-bar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:19px;text-transform:capitalize;">📅 ${monthTitle}</h2>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button class="tb-mini-pill" id="cal-prev-month" title="Önceki Ay">◀</button>
+            <button class="tb-mini-pill" id="cal-go-today">Bugün</button>
+            <button class="tb-mini-pill" id="cal-next-month" title="Sonraki Ay">▶</button>
+          </div>
+        </div>
+        <button class="hig-btn-primary" id="cal-new-daily">＋ Bugünün Planını Aç</button>
       </div>
       <div class="calendar-month-grid" id="cal-grid"></div>
     `;
@@ -707,36 +744,71 @@ export function installWorkspaceExtras(app) {
 
     for (let d = 1; d <= daysInMonth; d++) {
       const cell = document.createElement('div');
-      cell.className = `cal-day-cell ${d === now.getDate() ? 'today' : ''}`;
-      const dayNbs = app.notebooks.filter((n) => {
-        if (n.trashed) return false;
-        const dt = new Date(n.updatedAt);
-        return dt.getFullYear() === year && dt.getMonth() === month && dt.getDate() === d;
-      });
+      const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const plannerNb = app.notebooks.find((n) => !n.trashed && app.getPlannerDateKey(n) === dateKey);
+      const hasPlan = app.hasPlannerContent(plannerNb);
+      const isToday = isCurrentMonth && d === today.getDate();
+
+      cell.className = `cal-day-cell ${isToday ? 'today' : ''} ${hasPlan ? 'has-plan' : ''}`;
+
+      let snippetHtml = `<span style="font-size:11px;color:var(--hig-text-secondary);opacity:0.75;">Planla</span>`;
+      if (hasPlan) {
+        const firstTxt = plannerNb.pages.flatMap((p) => p.texts || []).find((t) => (t.text || '').trim())?.text?.trim();
+        const badgeLabel = firstTxt ? `📝 ${firstTxt.slice(0, 26)}` : '✏️ Plan Kayıtlı';
+        snippetHtml = `
+          <span style="font-size:11px;background:var(--hig-blue-tint);color:var(--hig-blue);padding:3px 6px;border-radius:5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            ${app.escapeHtml(badgeLabel)}
+          </span>
+        `;
+      }
 
       cell.innerHTML = `
-        <strong style="font-size:13px;">${d}</strong>
-        ${dayNbs.slice(0, 2).map((n) => `
-          <span style="font-size:11px;background:var(--hig-blue-tint);color:var(--hig-blue);padding:2px 5px;border-radius:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-            ${app.escapeHtml(n.title)}
-          </span>
-        `).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13.5px;">${d}</strong>
+          ${hasPlan ? `<span style="width:7px;height:7px;border-radius:50%;background:var(--hig-blue);"></span>` : ''}
+        </div>
+        ${snippetHtml}
       `;
 
-      cell.onclick = () => {
-        if (dayNbs.length > 0) app.openNotebook(dayNbs[0].id);
-        else app.createDatedPlannerNote(year, month, d);
-      };
+      cell.onclick = () => app.openOrCreateDailyPlanner(year, month, d);
       grid.appendChild(cell);
     }
 
-    wrap.querySelector('#cal-new-daily').onclick = () => app.createDatedPlannerNote(year, month, now.getDate());
+    wrap.querySelector('#cal-prev-month').onclick = () => {
+      app.calMonth--;
+      if (app.calMonth < 0) { app.calMonth = 11; app.calYear--; }
+      app.renderLibrary();
+    };
+    wrap.querySelector('#cal-next-month').onclick = () => {
+      app.calMonth++;
+      if (app.calMonth > 11) { app.calMonth = 0; app.calYear++; }
+      app.renderLibrary();
+    };
+    wrap.querySelector('#cal-go-today').onclick = () => {
+      const now = new Date();
+      app.calYear = now.getFullYear();
+      app.calMonth = now.getMonth();
+      app.renderLibrary();
+    };
+    wrap.querySelector('#cal-new-daily').onclick = () => {
+      const now = new Date();
+      app.openOrCreateDailyPlanner(now.getFullYear(), now.getMonth(), now.getDate());
+    };
   };
 
-  app.createDatedPlannerNote = async (year, month, day) => {
+  app.openOrCreateDailyPlanner = async (year, month, day) => {
+    const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const existing = app.notebooks.find((n) => !n.trashed && app.getPlannerDateKey(n) === dateKey);
+    if (existing) {
+      app.openNotebook(existing.id);
+      return;
+    }
+
     const dateLabel = `${String(day).padStart(2, '0')}.${String(month + 1).padStart(2, '0')}.${year}`;
     const nb = {
-      id: uid('nb'),
+      id: uid('plan'),
+      docType: 'daily-planner',
+      plannerDateKey: dateKey,
       title: `Günlük Plan — ${dateLabel}`,
       folderId: null,
       coverId: 'botanical-sage',
@@ -758,6 +830,7 @@ export function installWorkspaceExtras(app) {
           shapes: [],
           tapes: [],
           texts: [],
+          tables: [],
           images: []
         }
       ]

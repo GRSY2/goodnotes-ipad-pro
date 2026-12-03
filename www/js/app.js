@@ -35,6 +35,7 @@ import { AudioNoteRecorder, formatDuration } from './audio-recorder.js';
 import { installWorkspaceExtras } from './workspace-extras.js';
 import { ICloudBackupService } from './icloud-backup.js';
 import { installProFeatures } from './pro-features.js';
+import { importGoodnotesOrArchiveFiles } from './goodnotes-importer.js';
 
 const PALETTE_SWATCHES = [
   '#000000', '#1E3A8A', '#007AFF', '#0EA5E9', '#0D9488', '#34C759',
@@ -472,7 +473,13 @@ class GoodNotesApp {
       this.renderLibrary();
     });
 
-    // Hidden file inputs for PDF, Image, Camera, Scan, Backup
+    // Hidden file inputs for Goodnotes (.goodnotes/ZIP), PDF, Image, Camera, Scan, Backup
+    document.getElementById('hidden-gn-import-input').addEventListener('change', (e) => {
+      const files = e.target.files;
+      if (files?.length) {
+        importGoodnotesOrArchiveFiles(files, this, { mode: e.target.dataset.mode || 'new-notebook' });
+      }
+    });
     document.getElementById('hidden-pdf-input').addEventListener('change', (e) => this.handlePdfFileSelected(e));
     document.getElementById('hidden-camera-input').addEventListener('change', (e) => this.handleImageDocumentImport(e, 'Fotoğraf Notu'));
     document.getElementById('hidden-scan-input').addEventListener('change', (e) => {
@@ -486,6 +493,17 @@ class GoodNotesApp {
       }
     });
     document.getElementById('hidden-backup-input').addEventListener('change', (e) => this.handleBackupImport(e));
+
+    // iPad Split View Drag & Drop support (.goodnotes, .zip, .pdf, .grsynotes)
+    this.libView.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+    });
+    this.libView.addEventListener('drop', (e) => {
+      if (e.dataTransfer?.files?.length) {
+        e.preventDefault();
+        importGoodnotesOrArchiveFiles(e.dataTransfer.files, this, { mode: 'new-notebook' });
+      }
+    });
 
     // Close modals
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -556,6 +574,10 @@ class GoodNotesApp {
             <span>📥 iCloud Drive'dan Yedek Yükle</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </button>
+          <button class="hig-menu-item" id="icloud-import-gn">
+            <span>📚 Goodnotes'tan Aktar (.goodnotes / ZIP)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </button>
           <button class="hig-menu-item" id="icloud-restore-auto">
             <span>🔄 Otomatik Yedekten Kurtar</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
@@ -582,6 +604,14 @@ class GoodNotesApp {
     document.getElementById('icloud-restore-file').addEventListener('click', () => {
       this.closePopover();
       const inp = document.getElementById('hidden-backup-input');
+      inp.value = '';
+      inp.click();
+    });
+
+    document.getElementById('icloud-import-gn').addEventListener('click', () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-gn-import-input');
+      inp.dataset.mode = 'new-notebook';
       inp.value = '';
       inp.click();
     });
@@ -632,6 +662,10 @@ class GoodNotesApp {
             <span>☁️ iCloud Drive Yedekleme</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17.5 19H7a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 18.2 8.2a4.5 4.5 0 0 1-.7 10.8z"/></svg>
           </button>
+          <button class="hig-menu-item" id="gear-import-gn">
+            <span>📥 Goodnotes Dosyalarını Aktar (.goodnotes / ZIP)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </button>
           <button class="hig-menu-item" id="gear-export-backup">
             <span>Arşiv Yedeği İndir (.json)</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -672,6 +706,14 @@ class GoodNotesApp {
 
     document.getElementById('gear-open-icloud').addEventListener('click', () => {
       this.openICloudBackupPopover(anchorEl);
+    });
+
+    document.getElementById('gear-import-gn').addEventListener('click', () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-gn-import-input');
+      inp.dataset.mode = 'new-notebook';
+      inp.value = '';
+      inp.click();
     });
 
     document.getElementById('gear-export-backup').addEventListener('click', async () => {
@@ -717,7 +759,7 @@ class GoodNotesApp {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7V4h3M17 4h3v3M4 17v3h3M17 20h3v-3"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
           </button>
           <button class="hig-menu-item" data-new-opt="import">
-            <span>İçe Aktar</span>
+            <span>Goodnotes / ZIP / PDF İçe Aktar</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           </button>
           <button class="hig-menu-item" data-new-opt="quick">
@@ -787,7 +829,7 @@ class GoodNotesApp {
           inp.value = '';
           inp.click();
         } else if (opt === 'import') {
-          const inp = document.getElementById('hidden-pdf-input');
+          const inp = document.getElementById('hidden-gn-import-input');
           inp.dataset.mode = 'new-notebook';
           inp.value = '';
           inp.click();
@@ -1051,7 +1093,7 @@ class GoodNotesApp {
 
     if (this.activeNav === 'documents') {
       visibleFolders = this.folders.filter((f) => !f.trashed && f.parentId === this.currentFolderId);
-      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && n.folderId === this.currentFolderId);
+      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && !this.isCalendarPlanner?.(n) && n.folderId === this.currentFolderId);
     } else if (this.activeNav === 'shared') {
       visibleFolders = this.folders.filter((f) => !f.trashed && f.shared);
       visibleNotebooks = this.notebooks.filter((n) => !n.trashed && n.shared);
@@ -1066,7 +1108,7 @@ class GoodNotesApp {
       }
     } else if (this.activeNav === 'favorites') {
       visibleFolders = this.folders.filter((f) => !f.trashed && f.favorite);
-      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && (n.favorite || n.pages.some((p) => p.bookmarked)));
+      visibleNotebooks = this.notebooks.filter((n) => !n.trashed && (!this.isCalendarPlanner?.(n) || n.favorite) && (n.favorite || n.pages.some((p) => p.bookmarked)));
     } else if (this.activeNav === 'trash') {
       visibleFolders = this.folders.filter((f) => f.trashed);
       visibleNotebooks = this.notebooks.filter((n) => n.trashed);
@@ -1619,7 +1661,16 @@ class GoodNotesApp {
     this.setReadingFocusMode(false);
     this.audioRecorder.stopPlayback();
     if (this.audioRecorder.isRecording) await this.audioRecorder.stopRecording();
+    const wasDailyPlanner = !!this.isCalendarPlanner?.(this.activeNotebook);
+    const closingId = this.activeNotebook?.id;
     await this.saveActiveNotebook();
+    if (wasDailyPlanner && closingId) {
+      this.openTabs = this.openTabs.filter((id) => id !== closingId);
+      this.activeNav = 'calendar';
+      document.querySelectorAll('.nav-item[data-nav]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.nav === 'calendar');
+      });
+    }
     await this.reloadLibraryData();
     this.editorView.classList.add('hidden');
     this.libView.classList.remove('hidden');
@@ -3480,10 +3531,10 @@ class GoodNotesApp {
           <button class="hig-menu-item" id="pop-add-same"><span>Mevcut Şablonla Ekle</span></button>
           ${PAPER_TEMPLATES.map((t) => `<button class="hig-menu-item" data-add-tpl="${t.id}"><span>${t.name}</span></button>`).join('')}
           <button class="hig-menu-item" id="pop-add-scan"><span>📷 Belge Tara (Akıllı Tarayıcı)</span></button>
-          <button class="hig-menu-item" id="pop-add-pdf"><span>PDF Belgesi Ekle...</span></button>
+          <button class="hig-menu-item" id="pop-add-pdf"><span>PDF veya .goodnotes Ekle...</span></button>
         </div>
       `,
-      255
+      260
     );
 
     document.getElementById('pop-add-same').onclick = () => {
@@ -3499,7 +3550,7 @@ class GoodNotesApp {
     };
     document.getElementById('pop-add-pdf').onclick = () => {
       this.closePopover();
-      const inp = document.getElementById('hidden-pdf-input');
+      const inp = document.getElementById('hidden-gn-import-input');
       inp.dataset.mode = 'append-pages';
       inp.value = '';
       inp.click();

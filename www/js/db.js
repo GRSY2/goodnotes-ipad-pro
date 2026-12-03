@@ -109,7 +109,12 @@ export class StorageDB {
         await this.delete('notebooks', nb.id);
         continue;
       }
-      remaining++;
+      const planMatch = (nb.title || '').match(/^Günlük Plan\s*[—-]\s*(\d{2})\.(\d{2})\.(\d{4})$/);
+      if (planMatch && !nb.plannerDateKey) {
+        nb.docType = 'daily-planner';
+        nb.plannerDateKey = `${planMatch[3]}-${planMatch[2]}-${planMatch[1]}`;
+      }
+      if (nb.docType !== 'daily-planner') remaining++;
       nb.defaultPaperColor = 'white';
       nb.defaultTemplate = normalizeTemplateId(nb.defaultTemplate);
       for (const p of (nb.pages || [])) {

@@ -21,6 +21,10 @@ const filesToCopy = [
   {
     src: path.join(rootDir, 'node_modules', 'pdf-lib', 'dist', 'pdf-lib.min.js'),
     dest: path.join(vendorDir, 'pdf-lib.min.js')
+  },
+  {
+    src: path.join(rootDir, 'node_modules', 'fflate', 'esm', 'browser.js'),
+    dest: path.join(vendorDir, 'fflate.js')
   }
 ];
 

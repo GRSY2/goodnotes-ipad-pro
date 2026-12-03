@@ -45,6 +45,61 @@ if (!plist.includes('<key>LSSupportsOpeningDocumentsInPlace</key>')) {
   additions += '\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<true/>\n';
 }
 
+if (!plist.includes('<key>CFBundleDocumentTypes</key>')) {
+  additions += `\t<key>CFBundleDocumentTypes</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>CFBundleTypeName</key>
+\t\t\t<string>Goodnotes Notebook</string>
+\t\t\t<key>LSHandlerRank</key>
+\t\t\t<string>Alternate</string>
+\t\t\t<key>LSItemContentTypes</key>
+\t\t\t<array>
+\t\t\t\t<string>com.goodnotes.gnpackage</string>
+\t\t\t\t<string>public.zip-archive</string>
+\t\t\t\t<string>public.data</string>
+\t\t\t</array>
+\t\t</dict>
+\t\t<dict>
+\t\t\t<key>CFBundleTypeName</key>
+\t\t\t<string>PDF Document</string>
+\t\t\t<key>LSHandlerRank</key>
+\t\t\t<string>Alternate</string>
+\t\t\t<key>LSItemContentTypes</key>
+\t\t\t<array>
+\t\t\t\t<string>com.adobe.pdf</string>
+\t\t\t</array>
+\t\t</dict>
+\t</array>
+`;
+}
+
+if (!plist.includes('<key>UTImportedTypeDeclarations</key>')) {
+  additions += `\t<key>UTImportedTypeDeclarations</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>UTTypeIdentifier</key>
+\t\t\t<string>com.goodnotes.gnpackage</string>
+\t\t\t<key>UTTypeDescription</key>
+\t\t\t<string>Goodnotes Notebook Package</string>
+\t\t\t<key>UTTypeConformsTo</key>
+\t\t\t<array>
+\t\t\t\t<string>public.zip-archive</string>
+\t\t\t\t<string>public.data</string>
+\t\t\t</array>
+\t\t\t<key>UTTypeTagSpecification</key>
+\t\t\t<dict>
+\t\t\t\t<key>public.filename-extension</key>
+\t\t\t\t<array>
+\t\t\t\t\t<string>goodnotes</string>
+\t\t\t\t\t<string>grsynotes</string>
+\t\t\t\t</array>
+\t\t\t</dict>
+\t\t</dict>
+\t</array>
+`;
+}
+
 if (additions) {
   const lastDictIndex = plist.lastIndexOf('</dict>');
   if (lastDictIndex !== -1) {

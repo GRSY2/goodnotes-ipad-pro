@@ -22,9 +22,13 @@ async function getPdfJs() {
 }
 
 export async function importPdfFileToPages(file, onProgress) {
+  return importPdfBytesToPages(await file.arrayBuffer(), onProgress);
+}
+
+export async function importPdfBytesToPages(dataBuffer, onProgress) {
   const pdfjs = await getPdfJs();
-  const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
+  const bytes = dataBuffer instanceof Uint8Array ? dataBuffer : new Uint8Array(dataBuffer);
+  const pdf = await pdfjs.getDocument({ data: bytes }).promise;
   const total = pdf.numPages;
   const pages = [];
 
