@@ -4,6 +4,13 @@ export function uid(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function getLineDashPattern(lineStyle, size = 3) {
+  const s = Math.max(1, size || 3);
+  if (lineStyle === 'dashed') return [Math.max(4, s * 3.2), Math.max(3, s * 2.3)];
+  if (lineStyle === 'dotted') return [Math.max(0.4, s * 0.2), Math.max(3, s * 2.2)];
+  return [];
+}
+
 // Deterministic pseudo-random [0..1] from coordinates so pencil grain never flickers on redraw
 function hash2d(x, y) {
   const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
@@ -96,6 +103,38 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
   const baseSize = stroke.size || 3;
   const penType = stroke.penType || 'fountain';
+
+  // 1b. DASHED / DOTTED PEN MODES: Smooth crisp dashed or dotted curve strokes
+  if (stroke.lineStyle === 'dashed' || stroke.lineStyle === 'dotted') {
+    ctx.globalAlpha = 0.96 * playbackFactor;
+    ctx.strokeStyle = stroke.color;
+    ctx.fillStyle = stroke.color;
+    ctx.lineWidth = baseSize;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.setLineDash(getLineDashPattern(stroke.lineStyle, baseSize));
+
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, Math.max(0.3, baseSize * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
 
   // 2. BALLPOINT PEN (Tükenmez Kalem): Strictly uniform crisp bilyalı uç, slightly matte ink density
   if (penType === 'ball') {
@@ -379,6 +418,8 @@ export function drawShape(ctx, shape) {
   ctx.lineWidth = shape.size || 3;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  const dash = getLineDashPattern(shape.lineStyle, shape.size || 3);
+  if (dash.length) ctx.setLineDash(dash);
 
   if (shape.rotation) {
     const cx = shape.cx ?? (shape.x + shape.w / 2);
@@ -394,6 +435,7 @@ export function drawShape(ctx, shape) {
     ctx.lineTo(shape.x2, shape.y2);
     ctx.stroke();
     if (shape.kind === 'arrow') {
+      ctx.setLineDash([]);
       const angle = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
       const headLen = Math.max(12, shape.size * 4.2);
       ctx.beginPath();
@@ -464,6 +506,7 @@ export function recognizeShape(points, strokeProps = {}) {
   if (!points || points.length < 6) return null;
   // Never snap a back-and-forth scribble into a geometric shape!
   if (detectScribbleGesture(points)) return null;
+  const lineStyle = strokeProps.lineStyle || 'solid';
 
   const first = points[0];
   const last = points[points.length - 1];
@@ -505,6 +548,7 @@ export function recognizeShape(points, strokeProps = {}) {
       y2,
       color: strokeProps.color || '#1E293B',
       size: strokeProps.size || 3,
+      lineStyle,
       fill: false
     };
   }
@@ -532,6 +576,7 @@ export function recognizeShape(points, strokeProps = {}) {
         h,
         color: strokeProps.color || '#1E293B',
         size: strokeProps.size || 3,
+        lineStyle,
         fill: false
       };
     }
@@ -545,6 +590,7 @@ export function recognizeShape(points, strokeProps = {}) {
         y2: last.y,
         color: strokeProps.color || '#1E293B',
         size: strokeProps.size || 3,
+        lineStyle,
         fill: false
       };
     }
@@ -591,6 +637,7 @@ export function recognizeShape(points, strokeProps = {}) {
       vertices: [simplified[0], simplified[1], simplified[2]],
       color: strokeProps.color || '#1E293B',
       size: strokeProps.size || 3,
+      lineStyle,
       fill: !!strokeProps.fillShape
     };
   }
@@ -612,6 +659,7 @@ export function recognizeShape(points, strokeProps = {}) {
       h: finalH,
       color: strokeProps.color || '#1E293B',
       size: strokeProps.size || 3,
+      lineStyle,
       fill: !!strokeProps.fillShape
     };
   }
@@ -627,6 +675,7 @@ export function recognizeShape(points, strokeProps = {}) {
       vertices: simplified.slice(0, cornerCount),
       color: strokeProps.color || '#1E293B',
       size: strokeProps.size || 3,
+      lineStyle,
       fill: !!strokeProps.fillShape
     };
   }
@@ -641,6 +690,7 @@ export function recognizeShape(points, strokeProps = {}) {
       h,
       color: strokeProps.color || '#1E293B',
       size: strokeProps.size || 3,
+      lineStyle,
       fill: !!strokeProps.fillShape
     };
   }

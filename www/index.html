@@ -136,6 +136,15 @@
             </svg>
           </button>
 
+          <!-- Çalışma İstatistikleri & Pomodoro Özeti -->
+          <button class="hig-icon-btn" id="btn-study-stats" title="Çalışma İstatistikleri & Pomodoro">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="6" y1="20" x2="6" y2="12"/>
+              <line x1="12" y1="20" x2="12" y2="6"/>
+              <line x1="18" y1="20" x2="18" y2="10"/>
+            </svg>
+          </button>
+
           <!-- iCloud Drive Yedekleme & Eşitleme -->
           <button class="hig-icon-btn" id="btn-icloud-sync" title="iCloud Drive Yedekleme & Geri Yükleme">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -245,8 +254,17 @@
           </button>
         </div>
 
-        <!-- Sağ Bölge: Ses Kaydı, Yan Yana (Split View), Okuma Modu, Sayfa Ekle, Daha Fazla -->
+        <!-- Sağ Bölge: Pomodoro, Ses Kaydı, Yan Yana (Split View), Okuma Modu, Sayfa Ekle, Daha Fazla -->
         <div class="nav-zone nav-zone-right">
+          <button class="tb-mini-pill pomodoro-nav-btn" id="btn-pomodoro-timer" title="Pomodoro Odak Sayacı & İstatistikler">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8"/>
+              <polyline points="12 9 12 13 15 15"/>
+              <line x1="9" y1="2" x2="15" y2="2"/>
+            </svg>
+            <span id="pomodoro-nav-label">Odak</span>
+          </button>
+
           <button class="hig-icon-btn" id="btn-audio-rec" aria-label="Ses Kaydı" title="Ses Kaydı ve Transkript">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="2.5" width="6" height="11" rx="3"/>
@@ -335,6 +353,17 @@
             </svg>
           </button>
 
+          <!-- Favori Kalem Kutusu (Kalem Seti) -->
+          <button class="tb-tool-btn" id="btn-pen-case" title="Favori Kalem Kutusu (Tek Tıkla Geçiş)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="6" width="18" height="13" rx="2.5"/>
+              <path d="M7 6V4.5A1.5 1.5 0 0 1 8.5 3h7A1.5 1.5 0 0 1 17 4.5V6"/>
+              <line x1="8" y1="10" x2="8" y2="15"/>
+              <line x1="12" y1="9.5" x2="12" y2="15.5"/>
+              <line x1="16" y1="10" x2="16" y2="15"/>
+            </svg>
+          </button>
+
           <!-- 3. Silgi (Eraser) -->
           <button class="tb-tool-btn" data-tool="eraser" title="Silgi (Ayarlar için tekrar dokunun)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -390,6 +419,17 @@
               <rect x="3.5" y="4.5" width="17" height="15" rx="2"/>
               <circle cx="8.5" cy="9.5" r="1.5"/>
               <polyline points="20.5 15.5 15.5 11 6.5 19.5"/>
+            </svg>
+          </button>
+
+          <!-- Akıllı Tablo Aracı (Smart Table) -->
+          <button class="tb-tool-btn" id="btn-insert-table" title="Akıllı Tablo Ekle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="4" width="17" height="16" rx="2"/>
+              <line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/>
+              <line x1="3.5" y1="14.8" x2="20.5" y2="14.8"/>
+              <line x1="9.5" y1="4" x2="9.5" y2="20"/>
+              <line x1="15" y1="4" x2="15" y2="20"/>
             </svg>
           </button>
 
@@ -470,6 +510,9 @@
         <!-- Kelime Tamamlama & Yazım Denetimi Öneri Çubuğu -->
         <div id="word-autocomplete-bar" class="word-autocomplete-bar hidden"></div>
 
+        <!-- Favori Kalem Kutusu (Yüzen Hızlı Kalem Seti Çubuğu) -->
+        <div id="favorite-pen-case" class="favorite-pen-case hidden"></div>
+
         <!-- Blok Tabanlı Metin Belgesi Yüzeyi (Yalnızca Metin Belgesi Türünde Açılır) -->
         <div id="text-doc-surface" class="text-doc-surface hidden"></div>
 
@@ -504,6 +547,7 @@
           <button data-lasso-act="resize">Boyutlandır / Döndür</button>
           <button data-lasso-act="color">Renk Değiştir</button>
           <button data-lasso-act="restyle">Stil Düzenle</button>
+          <button data-lasso-act="tomath">∑ Formüle Dönüştür</button>
           <button data-lasso-act="totext">Metne Dönüştür</button>
           <button data-lasso-act="space">Aralık Aç</button>
           <button data-lasso-act="screenshot">Ekran Görüntüsü Al</button>
@@ -604,6 +648,120 @@
         </div>
       </div>
       <div class="modal-body" id="fc-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ŞİFRE & FACE ID KİLİDİ ==================== -->
+  <div id="pin-lock-modal" class="modal-backdrop hidden">
+    <div class="modal-card pin-keypad-card">
+      <div class="modal-header" style="border-bottom:none;padding-bottom:6px;">
+        <h2 id="pin-modal-title" style="font-size:17px;">🔒 Kilitli İçerik</h2>
+        <button class="hig-icon-btn" data-close-modal="pin-lock-modal">✕</button>
+      </div>
+      <div class="modal-body" style="padding-top:4px;text-align:center;">
+        <p id="pin-modal-subtitle" style="font-size:13px;color:var(--hig-text-secondary);margin-bottom:14px;">4 haneli erişim şifrenizi girin</p>
+        <div class="pin-dots-row" id="pin-dots">
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+        </div>
+        <div id="pin-hint-row" class="hidden" style="margin-bottom:12px;text-align:left;">
+          <label class="form-label" style="font-size:12px;">Şifre İpucu (İsteğe Bağlı)</label>
+          <input type="text" id="pin-hint-input" class="form-input" placeholder="Örn: Doğum yılım / Okul no" style="margin-bottom:0;" />
+        </div>
+        <div class="pin-keypad-grid" id="pin-keypad-grid">
+          <button class="pin-key-btn" data-pin-key="1">1</button>
+          <button class="pin-key-btn" data-pin-key="2">2</button>
+          <button class="pin-key-btn" data-pin-key="3">3</button>
+          <button class="pin-key-btn" data-pin-key="4">4</button>
+          <button class="pin-key-btn" data-pin-key="5">5</button>
+          <button class="pin-key-btn" data-pin-key="6">6</button>
+          <button class="pin-key-btn" data-pin-key="7">7</button>
+          <button class="pin-key-btn" data-pin-key="8">8</button>
+          <button class="pin-key-btn" data-pin-key="9">9</button>
+          <button class="pin-key-btn pin-key-util" id="btn-pin-biometric" title="Face ID / Touch ID">🪪</button>
+          <button class="pin-key-btn" data-pin-key="0">0</button>
+          <button class="pin-key-btn pin-key-util" id="btn-pin-backspace" title="Sil">⌫</button>
+        </div>
+        <button class="hig-text-btn" id="btn-pin-forgot" style="margin-top:10px;font-size:12.5px;">Şifre İpucunu Göster</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: AKILLI BELGE TARAYICI (KÖŞE DÜZELTME & GÖLGE SİLME) ==================== -->
+  <div id="smart-scanner-modal" class="modal-backdrop hidden">
+    <div class="modal-card scanner-modal-card">
+      <div class="modal-header">
+        <h2>📷 Akıllı Belge Tarayıcı</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="tb-mini-pill" id="btn-scan-autodetect">✨ Köşe Bul</button>
+          <button class="tb-mini-pill" id="btn-scan-rotate">↻ 90°</button>
+          <button class="hig-icon-btn" data-close-modal="smart-scanner-modal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:14px 18px;">
+        <div style="font-size:12.5px;color:var(--hig-text-secondary);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <span>Mavi köşeleri kağıdın 4 ucuna sürükleyin, ardından tarama filtresini seçin:</span>
+          <button class="tb-mini-pill active" id="btn-scan-preview-toggle">👁 Tarama Önizlemesini Göster</button>
+        </div>
+        <div class="scanner-canvas-wrap" id="scanner-stage-wrap">
+          <canvas id="scanner-source-canvas"></canvas>
+          <canvas id="scanner-result-canvas" class="hidden"></canvas>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px;">
+          <div class="hig-segmented-control" id="scanner-filter-group">
+            <button class="seg-btn active" data-scan-filter="magic">Gölge Sil (Bembeyaz)</button>
+            <button class="seg-btn" data-scan-filter="bw">Siyah / Beyaz</button>
+            <button class="seg-btn" data-scan-filter="color">Renkli</button>
+            <button class="seg-btn" data-scan-filter="orig">Orijinal</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="hig-btn-secondary hidden" id="btn-scan-add-current">Mevcut Deftere Ekle</button>
+            <button class="hig-btn-primary" id="btn-scan-new-nb">Taramayı Kaydet &amp; Aç</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ARKA PLAN SİLİCİ (ŞEFFAF STICKER YAPICI) ==================== -->
+  <div id="bg-remover-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <h2>🪄 Arka Plan Silici &amp; Sticker Yapıcı</h2>
+        <button class="hig-icon-btn" data-close-modal="bg-remover-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="checkerboard-preview">
+          <canvas id="bg-rem-canvas"></canvas>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;flex-wrap:wrap;">
+          <div class="hig-segmented-control" id="bg-rem-mode-group">
+            <button class="seg-btn active" data-bg-mode="flood">Dış Arka Plan (Kenardan)</button>
+            <button class="seg-btn" data-bg-mode="global">Tüm Beyazları Sil</button>
+          </div>
+          <label style="font-size:12.5px;display:flex;align-items:center;gap:8px;">
+            <span>Hassasiyet: <strong id="bg-rem-tol-lbl">28</strong></span>
+            <input type="range" id="bg-rem-tolerance" min="8" max="75" value="28" style="width:110px;" />
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button class="hig-btn-secondary" id="btn-bg-save-sticker">⭐ Öğelere (Sticker) Kaydet</button>
+          <button class="hig-btn-primary" id="btn-bg-apply">✓ Şeffaf Olarak Uygula</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: POMODORO & ÇALIŞMA İSTATİSTİKLERİ ==================== -->
+  <div id="study-stats-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:620px;">
+      <div class="modal-header">
+        <h2>📊 Çalışma İstatistikleri &amp; Odak Özeti</h2>
+        <button class="hig-icon-btn" data-close-modal="study-stats-modal">✕</button>
+      </div>
+      <div class="modal-body" id="stats-modal-body"></div>
     </div>
   </div>
 

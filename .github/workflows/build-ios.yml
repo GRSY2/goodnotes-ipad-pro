@@ -25,6 +25,7 @@ jobs:
 
       - name: Install Dependencies & Bundle Offline Vendor Libraries
         run: |
+          for f in www/js/*.js; do node --check "$f"; done
           npm install
           npm run build
 

@@ -45,13 +45,19 @@ export class ICloudBackupService {
 
     return {
       app: 'GRSY Notes',
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       folders,
       notebooks,
       flashcardSets,
       elements,
-      audioRecordings
+      audioRecordings,
+      preferences: {
+        penPresets: localStorage.getItem('grsy_pen_presets_v1'),
+        studyStats: localStorage.getItem('grsy_study_stats_v1'),
+        pinHash: localStorage.getItem('grsy_pin_hash_v1'),
+        pinHint: localStorage.getItem('grsy_pin_hint_v1')
+      }
     };
   }
 
@@ -155,6 +161,12 @@ export class ICloudBackupService {
     for (const fc of (data.flashcardSets || [])) await this.db.put('flashcardSets', fc);
     for (const el of (data.elements || [])) await this.db.put('elements', el);
     for (const ar of (data.audioRecordings || [])) await this.db.put('audioRecordings', ar);
+    if (data.preferences) {
+      if (typeof data.preferences.penPresets === 'string') localStorage.setItem('grsy_pen_presets_v1', data.preferences.penPresets);
+      if (typeof data.preferences.studyStats === 'string') localStorage.setItem('grsy_study_stats_v1', data.preferences.studyStats);
+      if (typeof data.preferences.pinHash === 'string') localStorage.setItem('grsy_pin_hash_v1', data.preferences.pinHash);
+      if (typeof data.preferences.pinHint === 'string') localStorage.setItem('grsy_pin_hint_v1', data.preferences.pinHint);
+    }
     localStorage.setItem(LAST_SYNC_KEY, String(Date.now()));
     return {
       notebooks: (data.notebooks || []).length,

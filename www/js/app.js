@@ -34,6 +34,7 @@ import {
 import { AudioNoteRecorder, formatDuration } from './audio-recorder.js';
 import { installWorkspaceExtras } from './workspace-extras.js';
 import { ICloudBackupService } from './icloud-backup.js';
+import { installProFeatures } from './pro-features.js';
 
 const PALETTE_SWATCHES = [
   '#000000', '#1E3A8A', '#007AFF', '#0EA5E9', '#0D9488', '#34C759',
@@ -114,6 +115,8 @@ class GoodNotesApp {
     this.applePencilOnly = true; // iPad standard: pen/mouse draws, touch pans & pinches
     this.activeTool = 'pen'; // pen | eraser | highlighter | shape | lasso | tape | text | laser
     this.penType = 'fountain'; // fountain | ball | brush | pencil
+    this.penLineStyle = 'solid'; // solid | dashed | dotted
+    this.unlockedIds = new Set();
     this.scribbleToErase = true;
     this.holdToShape = true;
 
@@ -214,6 +217,7 @@ class GoodNotesApp {
     await this.reloadLibraryData();
     this.cacheDom();
     installWorkspaceExtras(this);
+    installProFeatures(this);
     this.bindLibraryEvents();
     this.bindEditorEvents();
     this.bindViewportScrollAndPull();
@@ -459,7 +463,16 @@ class GoodNotesApp {
     // Hidden file inputs for PDF, Image, Camera, Scan, Backup
     document.getElementById('hidden-pdf-input').addEventListener('change', (e) => this.handlePdfFileSelected(e));
     document.getElementById('hidden-camera-input').addEventListener('change', (e) => this.handleImageDocumentImport(e, 'Fotoğraf Notu'));
-    document.getElementById('hidden-scan-input').addEventListener('change', (e) => this.handleImageDocumentImport(e, 'Taranan Belge'));
+    document.getElementById('hidden-scan-input').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (file.type === 'application/pdf') return this.handlePdfFileSelected(e);
+      if (this.openSmartScannerWithFile) {
+        this.openSmartScannerWithFile(file, e.target.dataset.mode || 'new-notebook');
+      } else {
+        this.handleImageDocumentImport(e, 'Taranan Belge');
+      }
+    });
     document.getElementById('hidden-backup-input').addEventListener('change', (e) => this.handleBackupImport(e));
 
     // Close modals
@@ -591,6 +604,14 @@ class GoodNotesApp {
             <span>Yüksek Kontrast</span>
             <span style="color:var(--hig-blue);font-weight:600;">${isContrast ? 'Açık' : 'Kapalı'}</span>
           </button>
+          <button class="hig-menu-item" id="gear-open-security">
+            <span>🔒 Kilit &amp; Face ID Ayarları</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          </button>
+          <button class="hig-menu-item" id="gear-open-stats">
+            <span>📊 Çalışma İstatistikleri</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="6"/><line x1="18" y1="20" x2="18" y2="10"/></svg>
+          </button>
           <button class="hig-menu-item" id="gear-open-trash">
             <span>Çöp Kutusu</span>
             <span style="color:var(--hig-text-secondary);font-size:13px;">${trashCount} öğe</span>
@@ -619,6 +640,15 @@ class GoodNotesApp {
     document.getElementById('gear-toggle-contrast').addEventListener('click', () => {
       document.body.classList.toggle('high-contrast');
       this.openSettingsGearPopover(anchorEl);
+    });
+
+    document.getElementById('gear-open-security').addEventListener('click', () => {
+      this.openSecuritySettingsPopover(anchorEl);
+    });
+
+    document.getElementById('gear-open-stats').addEventListener('click', () => {
+      this.closePopover();
+      this.openStudyStatsModal();
     });
 
     document.getElementById('gear-open-trash').addEventListener('click', () => {
@@ -741,6 +771,7 @@ class GoodNotesApp {
           inp.click();
         } else if (opt === 'scan') {
           const inp = document.getElementById('hidden-scan-input');
+          inp.dataset.mode = 'new-notebook';
           inp.value = '';
           inp.click();
         } else if (opt === 'import') {
@@ -1067,6 +1098,7 @@ class GoodNotesApp {
     const matchedNotebooks = this.notebooks.filter((n) => {
       if (n.trashed) return false;
       if (n.title.toLowerCase().includes(q)) return true;
+      if (n.locked && !this.isItemUnlocked(n.id)) return false;
       return n.pages.some((p) =>
         (p.outlineTitle || '').toLowerCase().includes(q) ||
         (p.texts || []).some((t) => (t.text || '').toLowerCase().includes(q)) ||
@@ -1131,9 +1163,11 @@ class GoodNotesApp {
     const dateStr = new Date(fld.updatedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
     const isChecked = this.selectedDocIds.has(fld.id);
 
+    const isLockedHidden = !!fld.locked && !this.isItemUnlocked(fld.id);
     el.innerHTML = `
       <button class="card-fav-star ${fld.favorite ? 'is-fav' : ''}" title="Favori">★</button>
       ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
+      ${isLockedHidden ? `<div class="card-lock-overlay"><span style="font-size:24px;">🔒</span><span>Kilitli</span></div>` : ''}
       <div class="folder-card-visual" style="background: linear-gradient(150deg, ${fld.color || '#007AFF'}, ${fld.color || '#5AC8FA'});">
         <span style="font-size:22px;position:absolute;top:14px;left:14px;">${fld.icon || '📁'}</span>
         <span style="color:#fff;font-size:12px;font-weight:600;">${this.notebooks.filter((n) => !n.trashed && n.folderId === fld.id).length} öğe</span>
@@ -1172,9 +1206,16 @@ class GoodNotesApp {
         return;
       }
       if (fld.trashed) return;
-      this.activeNav = 'documents';
-      this.currentFolderId = fld.id;
-      this.renderLibrary();
+      const enterFolder = () => {
+        this.activeNav = 'documents';
+        this.currentFolderId = fld.id;
+        this.renderLibrary();
+      };
+      if (fld.locked && !this.isItemUnlocked(fld.id)) {
+        this.promptUnlockItem(fld, enterFolder);
+        return;
+      }
+      enterFolder();
     });
 
     return el;
@@ -1187,12 +1228,14 @@ class GoodNotesApp {
     const dateStr = new Date(nb.updatedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
     const isChecked = this.selectedDocIds.has(nb.id);
 
+    const isLockedHidden = !!nb.locked && !this.isItemUnlocked(nb.id);
     el.innerHTML = `
       <button class="card-fav-star ${nb.favorite ? 'is-fav' : ''}" title="Favori">★</button>
       ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
+      ${isLockedHidden ? `<div class="card-lock-overlay"><span style="font-size:24px;">🔒</span><span>Kilitli</span></div>` : ''}
       <div class="notebook-cover-3d" style="background: ${cover.bg};">
         <div class="notebook-spine" style="background: ${cover.spine};"></div>
-        <div class="notebook-label-plate">${this.escapeHtml(nb.title)}</div>
+        <div class="notebook-label-plate">${this.escapeHtml(isLockedHidden ? 'Kilitli Defter' : nb.title)}</div>
       </div>
       <div class="doc-meta">
         <div class="doc-title-btn">
@@ -1283,6 +1326,7 @@ class GoodNotesApp {
             </div>
           ` : ''}
           ${kind === 'notebook' ? `<button class="hig-menu-item" id="ctx-dup"><span>Çoğalt</span></button>` : ''}
+          <button class="hig-menu-item" id="ctx-toggle-lock"><span>${item.locked ? '🔓 Kilidi Kaldır' : '🔒 Şifre / Face ID ile Kilitle'}</span></button>
           <button class="hig-menu-item" id="ctx-move"><span>Taşı...</span></button>
           <button class="hig-menu-item" id="ctx-share"><span>${item.shared ? 'Paylaşımı Kapat' : 'Paylaşıma Aç'}</span></button>
           <button class="hig-menu-item danger" id="ctx-trash"><span>Çöp Kutusuna Taşı</span></button>
@@ -1318,6 +1362,11 @@ class GoodNotesApp {
         await this.reloadLibraryData();
         this.renderLibrary();
       }
+    };
+
+    document.getElementById('ctx-toggle-lock').onclick = async () => {
+      this.closePopover();
+      await this.toggleItemLock(item, storeName);
     };
 
     const dupBtn = document.getElementById('ctx-dup');
@@ -1362,11 +1411,18 @@ class GoodNotesApp {
 
     document.getElementById('ctx-trash').onclick = async () => {
       this.closePopover();
-      item.trashed = true;
-      await db.put(storeName, item);
-      await this.reloadLibraryData();
-      this.renderLibrary();
-      this.showToast('Çöp kutusuna taşındı');
+      const moveTrash = async () => {
+        item.trashed = true;
+        await db.put(storeName, item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+        this.showToast('Çöp kutusuna taşındı');
+      };
+      if (item.locked && !this.isItemUnlocked(item.id)) {
+        this.promptUnlockItem(item, moveTrash);
+      } else {
+        await moveTrash();
+      }
     };
   }
 
@@ -1412,7 +1468,12 @@ class GoodNotesApp {
     const nb = await db.get('notebooks', notebookId);
     if (!nb) return;
 
-    nb.pages.forEach((p) => { p.tapes = p.tapes || []; });
+    if (nb.locked && !this.isItemUnlocked(nb.id)) {
+      this.promptUnlockItem(nb, () => this.openNotebook(notebookId));
+      return;
+    }
+
+    nb.pages.forEach((p) => { p.tapes = p.tapes || []; p.tables = p.tables || []; });
 
     if (!this.openTabs.includes(notebookId)) {
       this.openTabs.push(notebookId);
@@ -1939,10 +2000,13 @@ class GoodNotesApp {
           <button data-im-act="rot" title="Döndür">↻</button>
           <button data-im-act="mask" title="Maskele / Şekil Ver">◯</button>
           <button data-im-act="crop" title="Kırp">✂</button>
+          <button data-im-act="rembg" title="Arka Planı Sil (Sticker)">🪄</button>
+          <button data-im-act="saveel" title="Öğelere Kaydet">⭐</button>
+          ${imgItem.mathLatex ? `<button data-im-act="editmath" title="Formülü Düzenle">∑</button>` : ''}
           <button data-im-act="link" title="Bağlantı Ekle">🔗</button>
         `;
         miniBar.querySelectorAll('button').forEach((mb) => {
-          mb.onpointerdown = (ev) => {
+          mb.onpointerdown = async (ev) => {
             ev.stopPropagation();
             const a = mb.dataset.imAct;
             if (a === 'rot') {
@@ -1952,6 +2016,23 @@ class GoodNotesApp {
               imgItem.mask = modes[(modes.indexOf(imgItem.mask || 'none') + 1) % modes.length];
             } else if (a === 'crop') {
               imgItem.cropInset = imgItem.cropInset ? null : '10% 10% 10% 10%';
+            } else if (a === 'rembg') {
+              this.openBgRemoverModal(imgItem.src, (newUrl) => {
+                this.pushUndoSnapshot(pageIndex);
+                imgItem.src = newUrl;
+                this.renderPageDomOverlays(pageIndex);
+                this.scheduleSave();
+              });
+              return;
+            } else if (a === 'saveel') {
+              const elItem = { id: uid('el'), createdAt: Date.now(), dataUrl: imgItem.src };
+              await db.put('elements', elItem);
+              this.customElements.push(elItem);
+              this.showToast('⭐ Öğeler (Elements) koleksiyonuna eklendi');
+              return;
+            } else if (a === 'editmath') {
+              this.openMathFormulaPopover(mb, imgItem, false);
+              return;
             } else if (a === 'link') {
               const lnk = prompt('Sayfa numarası (örn: 2) veya Web URL girin:', imgItem.linkTarget || 'https://');
               if (lnk !== null) imgItem.linkTarget = lnk.trim();
@@ -2043,6 +2124,7 @@ class GoodNotesApp {
       inner.appendChild(box);
     }
 
+    this.renderPageTablesDOM?.(pageIndex, inner);
     view.domOverlay.appendChild(inner);
   }
 
@@ -2275,6 +2357,7 @@ class GoodNotesApp {
       shapes: page.shapes,
       tapes: page.tapes || [],
       texts: page.texts,
+      tables: page.tables || [],
       images: page.images
     }));
     if (stack.length > 35) stack.shift();
@@ -2291,7 +2374,7 @@ class GoodNotesApp {
       return;
     }
     const redo = this.redoStacks.get(page.id) || [];
-    redo.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, images: page.images }));
+    redo.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, tables: page.tables || [], images: page.images }));
     this.redoStacks.set(page.id, redo);
 
     const prev = stack.pop();
@@ -2299,6 +2382,7 @@ class GoodNotesApp {
     page.shapes = prev.shapes;
     page.tapes = prev.tapes || [];
     page.texts = prev.texts;
+    page.tables = prev.tables || [];
     page.images = prev.images;
     this.clearSelection();
     this.redrawPageInk(idx);
@@ -2316,7 +2400,7 @@ class GoodNotesApp {
       return;
     }
     const stack = this.undoStacks.get(page.id) || [];
-    stack.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, images: page.images }));
+    stack.push(structuredClone({ strokes: page.strokes, shapes: page.shapes, tapes: page.tapes || [], texts: page.texts, tables: page.tables || [], images: page.images }));
     this.undoStacks.set(page.id, stack);
 
     const next = redo.pop();
@@ -2324,6 +2408,7 @@ class GoodNotesApp {
     page.shapes = next.shapes;
     page.tapes = next.tapes || [];
     page.texts = next.texts;
+    page.tables = next.tables || [];
     page.images = next.images;
     this.clearSelection();
     this.redrawPageInk(idx);
@@ -2769,6 +2854,22 @@ class GoodNotesApp {
       });
       this.tbRight.appendChild(btn);
     });
+
+    if (tool === 'pen' || tool === 'shape') {
+      const labels = { solid: '───', dashed: '- - -', dotted: '• • •' };
+      const names = { solid: 'Düz Çizgi', dashed: 'Kesikli Çizgi', dotted: 'Noktalı Çizgi' };
+      const lsBtn = document.createElement('button');
+      lsBtn.className = `tb-mini-pill ${this.penLineStyle !== 'solid' ? 'active' : ''}`;
+      lsBtn.title = `Çizgi Stili: ${names[this.penLineStyle || 'solid']}`;
+      lsBtn.textContent = labels[this.penLineStyle || 'solid'];
+      lsBtn.onclick = () => {
+        const order = ['solid', 'dashed', 'dotted'];
+        this.penLineStyle = order[(order.indexOf(this.penLineStyle || 'solid') + 1) % 3];
+        this.renderContextualRightGroup();
+        this.renderPenCase?.();
+      };
+      this.tbRight.appendChild(lsBtn);
+    }
   }
 
   getActiveColor() {
@@ -2801,6 +2902,11 @@ class GoodNotesApp {
             <button class="option-tile ${this.penType === 'brush' ? 'active' : ''}" data-pt="brush">Fırça Kalem</button>
             <button class="option-tile ${this.penType === 'pencil' ? 'active' : ''}" data-pt="pencil">Kurşun Kalem</button>
           </div>
+          <div class="option-grid-3" style="margin-bottom:8px;">
+            <button class="option-tile ${(this.penLineStyle || 'solid') === 'solid' ? 'active' : ''}" data-ls="solid">─── Düz</button>
+            <button class="option-tile ${this.penLineStyle === 'dashed' ? 'active' : ''}" data-ls="dashed">- - Kesikli</button>
+            <button class="option-tile ${this.penLineStyle === 'dotted' ? 'active' : ''}" data-ls="dotted">••• Noktalı</button>
+          </div>
           <canvas id="pen-live-preview" width="520" height="90" style="width:100%;height:45px;background:#FFFFFF;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:8px;display:block;"></canvas>
           <label class="toggle-row">
             <span>Stabilizasyon: <strong id="stab-lbl">${Math.round((this.penStabilization ?? 0.32) * 100)}%</strong></span>
@@ -2830,10 +2936,17 @@ class GoodNotesApp {
         const t = i / 36;
         samplePts.push({ x: 18 + t * 224, y: 22 + Math.sin(t * Math.PI * 2.3) * 12, p: 0.35 + Math.sin(t * Math.PI) * 0.55 });
       }
-      drawStroke(pctx, { tool: 'pen', penType: this.penType, color: this.getActiveColor(), size: Math.max(3, this.getActiveSize() * 1.15), points: samplePts });
+      drawStroke(pctx, { tool: 'pen', penType: this.penType, lineStyle: this.penLineStyle || 'solid', color: this.getActiveColor(), size: Math.max(3, this.getActiveSize() * 1.15), points: samplePts });
 
       this.popoverContent.querySelectorAll('[data-pt]').forEach((b) => {
         b.onclick = () => { this.penType = b.dataset.pt; this.openToolSettingsPopover('pen', anchorEl); };
+      });
+      this.popoverContent.querySelectorAll('[data-ls]').forEach((b) => {
+        b.onclick = () => {
+          this.penLineStyle = b.dataset.ls;
+          this.renderContextualRightGroup();
+          this.openToolSettingsPopover('pen', anchorEl);
+        };
       });
       document.getElementById('rng-stab').oninput = (e) => {
         this.penStabilization = Number(e.target.value);
@@ -2901,6 +3014,11 @@ class GoodNotesApp {
         anchorEl,
         `
           <div class="popover-title">Şekiller</div>
+          <div class="option-grid-3" style="margin-bottom:8px;">
+            <button class="option-tile ${(this.penLineStyle || 'solid') === 'solid' ? 'active' : ''}" data-shp-ls="solid">─── Düz</button>
+            <button class="option-tile ${this.penLineStyle === 'dashed' ? 'active' : ''}" data-shp-ls="dashed">- - Kesikli</button>
+            <button class="option-tile ${this.penLineStyle === 'dotted' ? 'active' : ''}" data-shp-ls="dotted">••• Noktalı</button>
+          </div>
           <label class="toggle-row">
             <span>Rengi Doldur</span>
             <input type="checkbox" id="chk-shp-fill" ${this.shapeFill ? 'checked' : ''} />
@@ -2910,8 +3028,15 @@ class GoodNotesApp {
             <input type="checkbox" id="chk-shp-arrow" ${this.shapeArrow ? 'checked' : ''} />
           </label>
         `,
-        250
+        265
       );
+      this.popoverContent.querySelectorAll('[data-shp-ls]').forEach((b) => {
+        b.onclick = () => {
+          this.penLineStyle = b.dataset.shpLs;
+          this.renderContextualRightGroup();
+          this.openToolSettingsPopover('shape', anchorEl);
+        };
+      });
       document.getElementById('chk-shp-fill').onchange = (e) => { this.shapeFill = e.target.checked; };
       document.getElementById('chk-shp-arrow').onchange = (e) => { this.shapeArrow = e.target.checked; };
     } else if (tool === 'tape') {
@@ -3222,15 +3347,23 @@ class GoodNotesApp {
         <div class="hig-menu-list">
           <button class="hig-menu-item" id="pop-add-same"><span>Mevcut Şablonla Ekle</span></button>
           ${PAPER_TEMPLATES.map((t) => `<button class="hig-menu-item" data-add-tpl="${t.id}"><span>${t.name}</span></button>`).join('')}
+          <button class="hig-menu-item" id="pop-add-scan"><span>📷 Belge Tara (Akıllı Tarayıcı)</span></button>
           <button class="hig-menu-item" id="pop-add-pdf"><span>PDF Belgesi Ekle...</span></button>
         </div>
       `,
-      245
+      255
     );
 
     document.getElementById('pop-add-same').onclick = () => {
       this.addBlankPageAfterCurrent();
       this.closePopover();
+    };
+    document.getElementById('pop-add-scan').onclick = () => {
+      this.closePopover();
+      const inp = document.getElementById('hidden-scan-input');
+      inp.dataset.mode = 'append-pages';
+      inp.value = '';
+      inp.click();
     };
     document.getElementById('pop-add-pdf').onclick = () => {
       this.closePopover();
@@ -3795,6 +3928,7 @@ class GoodNotesApp {
         tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
         overInk: this.activeTool === 'highlighter' ? !!this.hlOverInk : false,
         penType: this.penType,
+        lineStyle: this.activeTool === 'highlighter' ? 'solid' : (this.penLineStyle || 'solid'),
         color: this.getActiveColor(),
         size: this.getEffectiveStrokeSize(),
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
@@ -4022,6 +4156,7 @@ class GoodNotesApp {
           const snapped = recognizeShape(this.currentStroke.points, {
             color: this.currentStroke.color,
             size: this.currentStroke.size,
+            lineStyle: this.penLineStyle || 'solid',
             fillShape: this.shapeFill,
             arrowMode: this.shapeArrow,
             forceShape: true
@@ -4051,6 +4186,7 @@ class GoodNotesApp {
     const snapped = recognizeShape(this.currentStroke.points, {
       color: this.currentStroke.color,
       size: this.currentStroke.size,
+      lineStyle: this.penLineStyle || 'solid',
       fillShape: this.shapeFill,
       arrowMode: false,
       forceShape: false
@@ -4444,6 +4580,12 @@ class GoodNotesApp {
       return;
     }
 
+    // 5b. Matematik Formülüne Dönüştür (LaTeX Typesetter)
+    if (act === 'tomath') {
+      this.openMathFormulaPopover?.(anchorBtn, null, true);
+      return;
+    }
+
     // 6. Metne Dönüştür (Convert Handwriting to Editable Text Box)
     if (act === 'totext') {
       const b = this.selection.bounds;
@@ -4517,17 +4659,30 @@ class GoodNotesApp {
           <img src="${dataUrl}" style="width:100%;max-height:150px;object-fit:contain;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:10px;background:#fff;" />
           <div class="hig-menu-list">
             <button class="hig-menu-item" id="ss-download"><span>PNG Olarak Kaydet</span></button>
+            <button class="hig-menu-item" id="ss-remove-bg"><span>🪄 Arka Planı Silip Sticker Yap</span></button>
             <button class="hig-menu-item" id="ss-add-element"><span>Öğelere (Elements) Ekle</span></button>
           </div>
         `,
-        265
+        275
       );
 
       document.getElementById('ss-download').onclick = () => {
         crop.toBlob((blob) => {
-          if (blob) this.downloadBlob(blob, `Goodnotes-Kesit-${Date.now()}.png`);
+          if (blob) this.downloadBlob(blob, `GRSY-Notes-Kesit-${Date.now()}.png`);
         }, 'image/png');
         this.closePopover();
+      };
+
+      document.getElementById('ss-remove-bg').onclick = () => {
+        this.closePopover();
+        this.openBgRemoverModal(dataUrl, (cleanUrl) => {
+          this.pushUndoSnapshot(idx);
+          page.images.push({ id: uid('img'), src: cleanUrl, x: b.x + 20, y: b.y + 20, w: Math.min(280, b.w), h: Math.min(280, b.h) });
+          this.clearSelection();
+          this.selectToolProgrammatically('lasso');
+          this.pageViews.forEach((_, i) => this.renderPageDomOverlays(i));
+          this.scheduleSave();
+        });
       };
 
       document.getElementById('ss-add-element').onclick = async () => {
@@ -4628,6 +4783,7 @@ class GoodNotesApp {
         id: uid('stk'),
         tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
         penType: this.penType,
+        lineStyle: this.activeTool === 'highlighter' ? 'solid' : (this.penLineStyle || 'solid'),
         color: this.getActiveColor(),
         size: Math.max(1.5, this.getActiveSize() * 0.72),
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,

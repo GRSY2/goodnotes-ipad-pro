@@ -462,7 +462,7 @@ export function installWorkspaceExtras(app) {
 
   app.renderSplitSecondaryPane = async () => {
     if (!app.splitViewOpen) return;
-    const docs = app.notebooks.filter((n) => !n.trashed);
+    const docs = app.notebooks.filter((n) => !n.trashed && (!n.locked || app.isItemUnlocked?.(n.id)));
     if (!docs.length) return;
 
     const chosenId = splitDocSel.value && docs.some((d) => d.id === splitDocSel.value)
@@ -921,6 +921,7 @@ export function installWorkspaceExtras(app) {
           }
         }
         for (const t of page.texts) if (t.y >= splitY) t.y += dy;
+        for (const tb of (page.tables || [])) if (tb.y >= splitY) tb.y += dy;
         for (const im of page.images) if (im.y >= splitY) im.y += dy;
         app.clearSelection();
         app.redrawPageInk(idx);

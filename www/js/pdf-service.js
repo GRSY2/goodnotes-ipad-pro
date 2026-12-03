@@ -115,6 +115,7 @@ export async function importPdfFileToPages(file, onProgress) {
       shapes: [],
       tapes: [],
       texts: [],
+      tables: [],
       images: [],
       comments: []
     });
@@ -265,6 +266,65 @@ export async function renderFullPageToCanvas(page, scale = 2, opts = {}) {
       }
       ctx.fillText(line, tx, t.y + 7 + idx * lineH);
     });
+    ctx.restore();
+  }
+
+  // 9. Smart Tables (page.tables)
+  for (const tb of (page.tables || [])) {
+    if (!isLayerAllowed(tb.layerId)) continue;
+    const rows = tb.rows || 0;
+    const cols = tb.cols || 0;
+    if (!rows || !cols || !tb.cells?.length) continue;
+
+    ctx.save();
+    const colW = (tb.w || 420) / cols;
+    const rowH = tb.rowH || 34;
+    const totalH = rows * rowH;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(tb.x, tb.y, tb.w || 420, totalH);
+
+    if (tb.hasHeader !== false) {
+      ctx.fillStyle = tb.headerBg || '#E0F2FE';
+      ctx.fillRect(tb.x, tb.y, tb.w || 420, rowH);
+    }
+
+    ctx.strokeStyle = tb.borderColor || '#CBD5E1';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(tb.x, tb.y, tb.w || 420, totalH);
+
+    for (let r = 1; r < rows; r++) {
+      ctx.beginPath();
+      ctx.moveTo(tb.x, tb.y + r * rowH);
+      ctx.lineTo(tb.x + (tb.w || 420), tb.y + r * rowH);
+      ctx.stroke();
+    }
+    for (let c = 1; c < cols; c++) {
+      ctx.beginPath();
+      ctx.moveTo(tb.x + c * colW, tb.y);
+      ctx.lineTo(tb.x + c * colW, tb.y + totalH);
+      ctx.stroke();
+    }
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = tb.cells[r]?.[c];
+        if (!cell || !cell.text) continue;
+        const isBold = r === 0 && tb.hasHeader !== false;
+        ctx.fillStyle = cell.color || '#0F172A';
+        ctx.font = `${isBold ? '600' : '400'} 13px -apple-system, sans-serif`;
+        ctx.textBaseline = 'middle';
+        const lines = wrapCanvasText(ctx, cell.text, colW - 12, 13, '-apple-system, sans-serif', isBold ? '600' : '400', 'normal');
+        const firstLine = lines[0] || '';
+        let tx = tb.x + c * colW + 6;
+        if (cell.align === 'center') {
+          tx = tb.x + c * colW + (colW - ctx.measureText(firstLine).width) / 2;
+        } else if (cell.align === 'right') {
+          tx = tb.x + (c + 1) * colW - 6 - ctx.measureText(firstLine).width;
+        }
+        ctx.fillText(firstLine, tx, tb.y + r * rowH + rowH / 2);
+      }
+    }
     ctx.restore();
   }
 

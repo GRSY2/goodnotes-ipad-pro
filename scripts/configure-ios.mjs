@@ -23,6 +23,7 @@ if (plist.includes('<key>UIRequiresFullScreen</key>')) {
 }
 
 const permissions = [
+  ['NSFaceIDUsageDescription', 'Kilitli defter ve klasörlerinizi Face ID ile hızlıca açabilmek için izin gereklidir.'],
   ['NSMicrophoneUsageDescription', 'Not alırken eşzamanlı ders ve ses kaydı yapabilmek için mikrofon izni gereklidir.'],
   ['NSSpeechRecognitionUsageDescription', 'Ses kayıtlarınızı metne dönüştürebilmek için konuşma tanıma izni gereklidir.'],
   ['NSCameraUsageDescription', 'Defterlerinize fotoğraf çekerek ve belge tarayarak sayfa ekleyebilmek için kamera izni gereklidir.'],
