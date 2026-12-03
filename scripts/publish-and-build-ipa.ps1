@@ -60,7 +60,7 @@ foreach ($f in $allFiles) {
 
 $newTree = Invoke-GhJson "repos/$owner/$repoName/git/trees" "POST" @{ tree = $treeItems }
 $newCommit = Invoke-GhJson "repos/$owner/$repoName/git/commits" "POST" @{
-  message = "GRSY Notes v2.0.0: Pinch-to-zoom, zoom-scaled micro ink, iCloud Drive backup & GRSY logo"
+  message = "GRSY Notes v2.3.0: Native Share Sheet, Canvas Virtualization, Open-in Bridge, Live Cover Previews, Tags & Night Eye-Care Mode"
   tree    = $newTree.sha
   parents = @($parentSha)
 }

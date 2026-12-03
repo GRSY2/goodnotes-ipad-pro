@@ -35,7 +35,16 @@ import { AudioNoteRecorder, formatDuration } from './audio-recorder.js';
 import { installWorkspaceExtras } from './workspace-extras.js';
 import { ICloudBackupService } from './icloud-backup.js';
 import { installProFeatures } from './pro-features.js';
-import { importGoodnotesOrArchiveFiles } from './goodnotes-importer.js';
+import { importGoodnotesOrArchiveFiles, setupIncomingFileBridge } from './goodnotes-importer.js';
+
+const DOC_TAG_PRESETS = [
+  { name: 'Vize', color: '#007AFF' },
+  { name: 'Final', color: '#FF3B30' },
+  { name: 'Önemli', color: '#FF9500' },
+  { name: 'Ödev', color: '#34C759' },
+  { name: 'Proje', color: '#AF52DE' },
+  { name: 'Özet', color: '#0D9488' }
+];
 
 const PALETTE_SWATCHES = [
   '#000000', '#1E3A8A', '#007AFF', '#0EA5E9', '#0D9488', '#34C759',
@@ -95,6 +104,16 @@ class GoodNotesApp {
     this.notebooks = [];
     this.customElements = [];
     this.installedPacks = new Set();
+    this.activeTagFilter = null;
+    this.cardThumbCache = new Map();
+    this.thumbQueue = [];
+    this.thumbWorkerRunning = false;
+    this.hydrationRaf = null;
+    try {
+      this.nightPaperMode = localStorage.getItem('grsy_night_paper_v1') === '1';
+    } catch {
+      this.nightPaperMode = false;
+    }
 
     // New Notebook modal picker state
     this.newNbCover = NOTEBOOK_COVERS[0].id;
@@ -229,8 +248,10 @@ class GoodNotesApp {
     this.bindAudioEvents();
     this.renderNewNotebookPickers();
     this.renderContextualRightGroup();
+    this.setNightPaperMode(this.nightPaperMode, false);
     this.renderLibrary();
     this.icloudBackup.scheduleAutoMirror();
+    setupIncomingFileBridge(this);
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden' && this.dirtyNotebookSave) {
@@ -257,6 +278,9 @@ class GoodNotesApp {
     this.libSearchPanel = document.getElementById('lib-search-panel');
     this.libGrid = document.getElementById('library-grid');
     this.multiSelectBar = document.getElementById('multi-select-bar');
+    this.emptyTrashBtn = document.getElementById('btn-empty-trash');
+    this.libTagBar = document.getElementById('lib-tag-bar');
+    this.nightPaperBtn = document.getElementById('btn-night-paper');
 
     this.editorView = document.getElementById('editor-view');
     this.editorChrome = document.getElementById('editor-chrome');
@@ -336,6 +360,7 @@ class GoodNotesApp {
         document.querySelectorAll('.nav-item[data-nav]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         this.activeNav = btn.dataset.nav;
+        this.activeTagFilter = null;
         if (this.activeNav !== 'documents') this.currentFolderId = null;
         this.exitMultiSelect();
         this.renderLibrary();
@@ -415,6 +440,36 @@ class GoodNotesApp {
       this.exitMultiSelect();
       this.showToast('Çöp kutusuna taşındı');
     });
+
+    if (this.emptyTrashBtn) {
+      this.emptyTrashBtn.addEventListener('click', async () => {
+        const trashedNbs = this.notebooks.filter((n) => n.trashed);
+        const trashedFls = this.folders.filter((f) => f.trashed);
+        const total = trashedNbs.length + trashedFls.length;
+        if (!total) return;
+        if (!confirm(`Çöp kutusundaki ${total} öğe kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`)) return;
+
+        const trashedNbIds = new Set(trashedNbs.map((n) => n.id));
+        for (const nb of trashedNbs) {
+          await db.delete('notebooks', nb.id);
+          this.openTabs = this.openTabs.filter((tid) => tid !== nb.id);
+        }
+        for (const fl of trashedFls) {
+          await db.delete('folders', fl.id);
+        }
+        try {
+          const allRecs = await db.getAll('audioRecordings');
+          for (const rec of allRecs) {
+            if (trashedNbIds.has(rec.notebookId)) await db.delete('audioRecordings', rec.id);
+          }
+        } catch {}
+
+        await this.reloadLibraryData();
+        this.icloudBackup?.scheduleAutoMirror();
+        this.renderLibrary();
+        this.showToast('Çöp kutusu tamamen boşaltıldı');
+      });
+    }
 
     // 3. Notifications Bell Button
     document.getElementById('btn-notifications').addEventListener('click', (e) => {
@@ -1048,6 +1103,8 @@ class GoodNotesApp {
 
     this.libSearchPanel.classList.toggle('hidden', this.activeNav !== 'search');
     this.libSortBar.classList.toggle('hidden', ['marketplace', 'search', 'calendar', 'flashcards'].includes(this.activeNav));
+    if (this.emptyTrashBtn) this.emptyTrashBtn.classList.add('hidden');
+    if (this.libTagBar) this.libTagBar.classList.add('hidden');
 
     this.libGrid.innerHTML = '';
 
@@ -1071,21 +1128,6 @@ class GoodNotesApp {
     if (this.activeNav === 'search') {
       this.renderGlobalSearchView();
       return;
-    }
-
-    // First Card: Always Fixed Dashed "Yeni..." Card on Belgeler view
-    if (this.activeNav === 'documents' && !this.multiSelectMode) {
-      const newCard = document.createElement('div');
-      newCard.className = 'new-item-card';
-      newCard.innerHTML = `
-        <div class="new-item-plus-icon">＋</div>
-        <div class="new-item-label">Yeni...</div>
-      `;
-      newCard.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openNewItemPopover(newCard);
-      });
-      this.libGrid.appendChild(newCard);
     }
 
     let visibleFolders = [];
@@ -1112,6 +1154,62 @@ class GoodNotesApp {
     } else if (this.activeNav === 'trash') {
       visibleFolders = this.folders.filter((f) => f.trashed);
       visibleNotebooks = this.notebooks.filter((n) => n.trashed);
+      if (this.emptyTrashBtn) {
+        this.emptyTrashBtn.classList.toggle('hidden', this.multiSelectMode || (visibleFolders.length + visibleNotebooks.length) === 0);
+      }
+    }
+
+    // Dynamic Colored Tag Filter Bar
+    if (this.libTagBar && ['documents', 'favorites', 'shared'].includes(this.activeNav)) {
+      const tagCounts = new Map();
+      for (const it of [...visibleFolders, ...visibleNotebooks]) {
+        for (const tg of (it.tags || [])) {
+          tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+        }
+      }
+      if (this.activeTagFilter && !tagCounts.has(this.activeTagFilter)) {
+        this.activeTagFilter = null;
+      }
+      if (tagCounts.size > 0) {
+        this.libTagBar.classList.remove('hidden');
+        this.libTagBar.innerHTML = `
+          <button class="tag-filter-chip ${!this.activeTagFilter ? 'active' : ''}" data-tag-filter="">Tümü</button>
+          ${Array.from(tagCounts.entries()).map(([tg, cnt]) => {
+            const col = this.getTagColor(tg);
+            return `<button class="tag-filter-chip ${this.activeTagFilter === tg ? 'active' : ''}" data-tag-filter="${this.escapeHtml(tg)}">
+              <span class="tag-dot" style="background:${col};"></span>
+              <span>#${this.escapeHtml(tg)}</span>
+              <span style="opacity:0.7;">(${cnt})</span>
+            </button>`;
+          }).join('')}
+        `;
+        this.libTagBar.querySelectorAll('[data-tag-filter]').forEach((chip) => {
+          chip.onclick = () => {
+            this.activeTagFilter = chip.dataset.tagFilter || null;
+            this.renderLibrary();
+          };
+        });
+      }
+    }
+
+    if (this.activeTagFilter) {
+      visibleFolders = visibleFolders.filter((f) => (f.tags || []).includes(this.activeTagFilter));
+      visibleNotebooks = visibleNotebooks.filter((n) => (n.tags || []).includes(this.activeTagFilter));
+    }
+
+    // First Card: Always Fixed Dashed "Yeni..." Card on Belgeler view
+    if (this.activeNav === 'documents' && !this.multiSelectMode) {
+      const newCard = document.createElement('div');
+      newCard.className = 'new-item-card';
+      newCard.innerHTML = `
+        <div class="new-item-plus-icon">＋</div>
+        <div class="new-item-label">Yeni...</div>
+      `;
+      newCard.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openNewItemPopover(newCard);
+      });
+      this.libGrid.appendChild(newCard);
     }
 
     const dir = this.sortAsc ? 1 : -1;
@@ -1148,10 +1246,17 @@ class GoodNotesApp {
       return;
     }
 
-    const matchedFolders = this.folders.filter((f) => !f.trashed && f.title.toLowerCase().includes(q));
+    const tagNeedle = q.replace(/^#/, '');
+    const matchedFolders = this.folders.filter((f) =>
+      !f.trashed && (
+        f.title.toLowerCase().includes(q) ||
+        (f.tags || []).some((tg) => tg.toLowerCase().includes(tagNeedle))
+      )
+    );
     const matchedNotebooks = this.notebooks.filter((n) => {
       if (n.trashed) return false;
       if (n.title.toLowerCase().includes(q)) return true;
+      if ((n.tags || []).some((tg) => tg.toLowerCase().includes(tagNeedle))) return true;
       if (n.locked && !this.isItemUnlocked(n.id)) return false;
       return n.pages.some((p) =>
         (p.outlineTitle || '').toLowerCase().includes(q) ||
@@ -1211,6 +1316,68 @@ class GoodNotesApp {
     setTimeout(() => { this.libGrid.style.gridTemplateColumns = ''; }, 0);
   }
 
+  getTagColor(tagName) {
+    const preset = DOC_TAG_PRESETS.find((t) => t.name.toLowerCase() === String(tagName || '').toLowerCase());
+    if (preset) return preset.color;
+    const palette = ['#007AFF', '#5856D6', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899'];
+    let hash = 0;
+    for (const ch of String(tagName || '')) hash = (hash * 31 + ch.charCodeAt(0)) & 0x7fffffff;
+    return palette[hash % palette.length];
+  }
+
+  renderCardTagsHtml(item, isLockedHidden) {
+    if (isLockedHidden || !item.tags?.length) return '';
+    return `
+      <div class="card-tags-row">
+        ${item.tags.slice(0, 3).map((tg) => {
+          const col = this.getTagColor(tg);
+          return `<span class="card-tag-badge" style="background:${col}18;color:${col};">#${this.escapeHtml(tg)}</span>`;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  enqueueCardThumbRender(nb, thumbKey, coverEl) {
+    if (!nb?.pages?.[0] || !coverEl) return;
+    this.thumbQueue.push({ nb, thumbKey, coverEl });
+    if (this.thumbWorkerRunning) return;
+    this.thumbWorkerRunning = true;
+
+    const processNext = async () => {
+      while (this.thumbQueue.length > 0) {
+        const job = this.thumbQueue.shift();
+        if (!job?.coverEl?.isConnected) continue;
+        try {
+          let url = this.cardThumbCache.get(job.thumbKey);
+          if (!url) {
+            const canvas = await renderFullPageToCanvas(job.nb.pages[0], 0.24);
+            url = canvas.toDataURL('image/jpeg', 0.78);
+            if (this.cardThumbCache.size > 80) {
+              const oldestKey = this.cardThumbCache.keys().next().value;
+              this.cardThumbCache.delete(oldestKey);
+            }
+            this.cardThumbCache.set(job.thumbKey, url);
+          }
+          if (job.coverEl.isConnected) {
+            job.coverEl.classList.add('has-live-thumb');
+            const plate = job.coverEl.querySelector('.notebook-label-plate');
+            if (plate) plate.remove();
+            if (!job.coverEl.querySelector('.notebook-page-thumb')) {
+              const img = document.createElement('img');
+              img.className = 'notebook-page-thumb';
+              img.alt = '';
+              img.src = url;
+              job.coverEl.appendChild(img);
+            }
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 12));
+      }
+      this.thumbWorkerRunning = false;
+    };
+    processNext();
+  }
+
   buildFolderCard(fld) {
     const el = document.createElement('div');
     el.className = 'doc-card';
@@ -1236,6 +1403,7 @@ class GoodNotesApp {
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="4 6 8 10 12 6"/></svg>
           </button>
         </div>
+        ${this.renderCardTagsHtml(fld, isLockedHidden)}
       </div>
     `;
 
@@ -1283,13 +1451,30 @@ class GoodNotesApp {
     const isChecked = this.selectedDocIds.has(nb.id);
 
     const isLockedHidden = !!nb.locked && !this.isItemUnlocked(nb.id);
+    const p0 = nb.pages?.[0];
+    const hasContentForPreview = !isLockedHidden && nb.coverPreview !== false && !!p0 && !!(
+      p0.pdfBgDataUrl ||
+      p0.customTemplateDataUrl ||
+      p0.strokes?.length ||
+      p0.shapes?.length ||
+      p0.texts?.length ||
+      p0.images?.length ||
+      p0.tables?.length
+    );
+    const thumbKey = `${nb.id}:${nb.updatedAt}:${p0?.id || ''}:${p0?.strokes?.length || 0}`;
+    const cachedThumb = hasContentForPreview ? this.cardThumbCache.get(thumbKey) : null;
+
     el.innerHTML = `
       <button class="card-fav-star ${nb.favorite ? 'is-fav' : ''}" title="Favori">★</button>
       ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
       ${isLockedHidden ? `<div class="card-lock-overlay"><span style="font-size:24px;">🔒</span><span>Kilitli</span></div>` : ''}
-      <div class="notebook-cover-3d" style="background: ${cover.bg};">
+      <div class="notebook-cover-3d ${cachedThumb ? 'has-live-thumb' : ''}" style="background: ${cover.bg};">
         <div class="notebook-spine" style="background: ${cover.spine};"></div>
-        <div class="notebook-label-plate">${this.escapeHtml(isLockedHidden ? 'Kilitli Defter' : nb.title)}</div>
+        ${cachedThumb
+          ? `<img class="notebook-page-thumb" src="${cachedThumb}" alt="" />`
+          : `<div class="notebook-label-plate">${this.escapeHtml(isLockedHidden ? 'Kilitli Defter' : nb.title)}</div>`
+        }
+        <span class="notebook-page-count-pill">${nb.pages?.length || 1} syf</span>
       </div>
       <div class="doc-meta">
         <div class="doc-title-btn">
@@ -1301,8 +1486,13 @@ class GoodNotesApp {
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="4 6 8 10 12 6"/></svg>
           </button>
         </div>
+        ${this.renderCardTagsHtml(nb, isLockedHidden)}
       </div>
     `;
+
+    if (hasContentForPreview && !cachedThumb) {
+      this.enqueueCardThumbRender(nb, thumbKey, el.querySelector('.notebook-cover-3d'));
+    }
 
     el.querySelector('.card-fav-star').addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1380,14 +1570,72 @@ class GoodNotesApp {
             </div>
           ` : ''}
           ${kind === 'notebook' ? `<button class="hig-menu-item" id="ctx-dup"><span>Çoğalt</span></button>` : ''}
+          ${kind === 'notebook' ? `<button class="hig-menu-item" id="ctx-toggle-cover-preview"><span>${item.coverPreview === false ? '🖼️ Canlı Sayfa Önizlemeyi Aç' : '📕 Klasik Defter Kapağı Göster'}</span></button>` : ''}
+          <div style="padding:8px 10px;border-bottom:0.5px solid var(--hig-separator);">
+            <div style="font-size:11px;color:var(--hig-text-secondary);margin-bottom:6px;font-weight:600;">🏷️ Renkli Etiketler</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${Array.from(new Set([...DOC_TAG_PRESETS.map((t) => t.name), ...(item.tags || [])])).map((tg) => {
+                const col = this.getTagColor(tg);
+                const selected = (item.tags || []).includes(tg);
+                return `<button class="ctx-tag-chip ${selected ? 'selected' : ''}" data-ctx-tag="${this.escapeHtml(tg)}"><span class="tag-dot" style="background:${col};"></span>${this.escapeHtml(tg)}</button>`;
+              }).join('')}
+              <button class="ctx-tag-chip" id="ctx-add-custom-tag">＋ Özel</button>
+            </div>
+          </div>
           <button class="hig-menu-item" id="ctx-toggle-lock"><span>${item.locked ? '🔓 Kilidi Kaldır' : '🔒 Şifre / Face ID ile Kilitle'}</span></button>
           <button class="hig-menu-item" id="ctx-move"><span>Taşı...</span></button>
           <button class="hig-menu-item" id="ctx-share"><span>${item.shared ? 'Paylaşımı Kapat' : 'Paylaşıma Aç'}</span></button>
           <button class="hig-menu-item danger" id="ctx-trash"><span>Çöp Kutusuna Taşı</span></button>
         </div>
       `,
-      250
+      268
     );
+
+    this.popoverContent.querySelectorAll('[data-ctx-tag]').forEach((chip) => {
+      chip.onclick = async () => {
+        const tg = chip.dataset.ctxTag;
+        item.tags = Array.isArray(item.tags) ? [...item.tags] : [];
+        if (item.tags.includes(tg)) {
+          item.tags = item.tags.filter((x) => x !== tg);
+          chip.classList.remove('selected');
+        } else {
+          item.tags.push(tg);
+          chip.classList.add('selected');
+        }
+        item.updatedAt = Date.now();
+        await db.put(storeName, item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+      };
+    });
+
+    const customTagBtn = document.getElementById('ctx-add-custom-tag');
+    if (customTagBtn) {
+      customTagBtn.onclick = async () => {
+        this.closePopover();
+        const raw = prompt('Etiket adı girin (örn: Fizik, Ödev1):');
+        const cleaned = String(raw || '').replace(/^#+/, '').trim();
+        if (!cleaned) return;
+        item.tags = Array.isArray(item.tags) ? [...item.tags] : [];
+        if (!item.tags.includes(cleaned)) item.tags.push(cleaned);
+        item.updatedAt = Date.now();
+        await db.put(storeName, item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+        this.showToast(`#${cleaned} etiketi eklendi`);
+      };
+    }
+
+    const coverToggleBtn = document.getElementById('ctx-toggle-cover-preview');
+    if (coverToggleBtn) {
+      coverToggleBtn.onclick = async () => {
+        this.closePopover();
+        item.coverPreview = item.coverPreview === false ? true : false;
+        await db.put('notebooks', item);
+        await this.reloadLibraryData();
+        this.renderLibrary();
+      };
+    }
 
     this.popoverContent.querySelectorAll('[data-fld-col]').forEach((b) => {
       b.onclick = async () => {
@@ -1576,14 +1824,12 @@ class GoodNotesApp {
     clearTimeout(this.crispZoomTimer);
     this.crispZoomTimer = setTimeout(() => {
       if (!this.activeNotebook || !this.pageViews.length) return;
-      const indices = new Set([
-        Math.max(0, this.currentPageIndex - 1),
-        this.currentPageIndex,
-        Math.min(this.pageViews.length - 1, this.currentPageIndex + 1)
-      ]);
-      for (const idx of indices) {
+      const start = Math.max(0, this.currentPageIndex - 3);
+      const end = Math.min(this.pageViews.length - 1, this.currentPageIndex + 3);
+      for (let idx = start; idx <= end; idx++) {
         this.renderSinglePageFull(idx);
       }
+      this.scheduleViewportHydration();
     }, 110);
   }
 
@@ -1611,12 +1857,10 @@ class GoodNotesApp {
 
     if (immediateCrisp) {
       clearTimeout(this.crispZoomTimer);
-      const indices = new Set([
-        Math.max(0, this.currentPageIndex - 1),
-        this.currentPageIndex,
-        Math.min(this.pageViews.length - 1, this.currentPageIndex + 1)
-      ]);
-      for (const idx of indices) this.renderSinglePageFull(idx);
+      const start = Math.max(0, this.currentPageIndex - 3);
+      const end = Math.min(this.pageViews.length - 1, this.currentPageIndex + 3);
+      for (let idx = start; idx <= end; idx++) this.renderSinglePageFull(idx);
+      this.scheduleViewportHydration();
     } else {
       this.scheduleCrispZoomRerender();
     }
@@ -1710,12 +1954,13 @@ class GoodNotesApp {
     const view = this.pageViews[pageIdx];
     if (!view) return;
     this.currentPageIndex = pageIdx;
+    this.scheduleViewportHydration();
     this.updateEditorHeaderState();
     view.wrapper.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
     this.flashScrollPagePill();
   }
 
-  // ==================== BUILD & RENDER VERTICAL MULTI-PAGE STACK ====================
+  // ==================== BUILD & RENDER VERTICAL MULTI-PAGE STACK (VIRTUALIZED) ====================
   async renderAllPages() {
     if (!this.activeNotebook) return;
 
@@ -1726,6 +1971,7 @@ class GoodNotesApp {
 
     this.pagesStack.innerHTML = '';
     this.pageViews = [];
+    this.currentPageIndex = Math.min(this.currentPageIndex, Math.max(0, this.activeNotebook.pages.length - 1));
 
     for (let idx = 0; idx < this.activeNotebook.pages.length; idx++) {
       const page = this.activeNotebook.pages[idx];
@@ -1733,7 +1979,13 @@ class GoodNotesApp {
       const view = this.createPageViewDOM(idx, page);
       this.pagesStack.appendChild(view.wrapper);
       this.pageViews.push(view);
-      await this.renderSinglePageFull(idx);
+    }
+
+    const total = this.activeNotebook.pages.length;
+    for (let idx = 0; idx < total; idx++) {
+      if (total <= 10 || Math.abs(idx - this.currentPageIndex) <= 3) {
+        await this.renderSinglePageFull(idx);
+      }
     }
 
     this.updateEditorHeaderState();
@@ -1745,6 +1997,9 @@ class GoodNotesApp {
     const wrapper = document.createElement('div');
     wrapper.className = 'page-stage-wrapper';
     wrapper.dataset.pageIndex = pageIndex;
+    const dim = getPageDimensions(page.orientation);
+    wrapper.style.width = `${Math.round(dim.width * this.zoomLevel)}px`;
+    wrapper.style.height = `${Math.round(dim.height * this.zoomLevel)}px`;
 
     const bookmarkCorner = document.createElement('div');
     bookmarkCorner.className = `page-bookmark-corner ${page.bookmarked ? '' : 'hidden'}`;
@@ -1752,12 +2007,24 @@ class GoodNotesApp {
 
     const paperCanvas = document.createElement('canvas');
     paperCanvas.className = 'paper-canvas-el';
+    paperCanvas.width = 1;
+    paperCanvas.height = 1;
+    paperCanvas.style.width = '100%';
+    paperCanvas.style.height = '100%';
 
     const hlCanvas = document.createElement('canvas');
     hlCanvas.className = 'page-layer';
+    hlCanvas.width = 1;
+    hlCanvas.height = 1;
+    hlCanvas.style.width = '100%';
+    hlCanvas.style.height = '100%';
 
     const inkCanvas = document.createElement('canvas');
     inkCanvas.className = 'page-layer';
+    inkCanvas.width = 1;
+    inkCanvas.height = 1;
+    inkCanvas.style.width = '100%';
+    inkCanvas.style.height = '100%';
 
     const domOverlay = document.createElement('div');
     domOverlay.className = 'page-layer';
@@ -1765,6 +2032,10 @@ class GoodNotesApp {
 
     const interCanvas = document.createElement('canvas');
     interCanvas.className = 'page-layer interaction-canvas-el';
+    interCanvas.width = 1;
+    interCanvas.height = 1;
+    interCanvas.style.width = '100%';
+    interCanvas.style.height = '100%';
 
     wrapper.append(bookmarkCorner, paperCanvas, hlCanvas, inkCanvas, domOverlay, interCanvas);
 
@@ -1777,11 +2048,108 @@ class GoodNotesApp {
       hlCanvas,
       inkCanvas,
       domOverlay,
-      interCanvas
+      interCanvas,
+      hydrated: false,
+      renderedDpr: 0
     };
 
     this.bindSinglePageCanvasEvents(view);
     return view;
+  }
+
+  dehydratePageView(pageIndex) {
+    const view = this.pageViews[pageIndex];
+    if (!view || !view.hydrated) return;
+    if (pageIndex === this.currentPageIndex) return;
+    if (this.isDrawing && this.drawingPageIndex === pageIndex) return;
+    if (this.selection && this.selectionPageIndex === pageIndex) return;
+
+    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
+      c.width = 1;
+      c.height = 1;
+    }
+    view.domOverlay.innerHTML = '';
+    view.hydrated = false;
+    view.renderedDpr = 0;
+    view.interDirtyRect = null;
+  }
+
+  ensurePageHydratedSync(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    if (!page || !view || view.hydrated) return;
+
+    const dim = getPageDimensions(page.orientation);
+    const dpr = this.getPageCanvasDpr();
+    view.renderedDpr = dpr;
+    view.hydrated = true;
+
+    const targetW = Math.round(dim.width * dpr);
+    const targetH = Math.round(dim.height * dpr);
+    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
+      c.width = targetW;
+      c.height = targetH;
+      c.style.width = '100%';
+      c.style.height = '100%';
+    }
+
+    const pctx = view.paperCanvas.getContext('2d');
+    pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bgSrc = page.pdfBgDataUrl || page.customTemplateDataUrl;
+    if (bgSrc) {
+      const cached = this.pdfBgCache.get(page.id + bgSrc.length);
+      pctx.fillStyle = '#FFFFFF';
+      pctx.fillRect(0, 0, dim.width, dim.height);
+      if (cached) {
+        pctx.drawImage(cached, 0, 0, dim.width, dim.height);
+      } else {
+        const img = new Image();
+        img.onload = () => {
+          if (this.pdfBgCache.size > 18) {
+            const oldestKey = this.pdfBgCache.keys().next().value;
+            this.pdfBgCache.delete(oldestKey);
+          }
+          this.pdfBgCache.set(page.id + bgSrc.length, img);
+          if (!view.hydrated) return;
+          const ctxNow = view.paperCanvas.getContext('2d');
+          ctxNow.setTransform(view.renderedDpr || dpr, 0, 0, view.renderedDpr || dpr, 0, 0);
+          ctxNow.fillStyle = '#FFFFFF';
+          ctxNow.fillRect(0, 0, dim.width, dim.height);
+          ctxNow.drawImage(img, 0, 0, dim.width, dim.height);
+        };
+        img.src = bgSrc;
+      }
+    } else {
+      renderPaperTemplate(pctx, dim.width, dim.height, page.template);
+    }
+
+    this.redrawPageInk(pageIndex);
+    this.renderPageDomOverlays(pageIndex);
+  }
+
+  scheduleViewportHydration() {
+    if (this.hydrationRaf) return;
+    this.hydrationRaf = requestAnimationFrame(async () => {
+      this.hydrationRaf = null;
+      if (!this.activeNotebook || !this.pageViews.length) return;
+      const total = this.pageViews.length;
+      if (total > 10) {
+        for (let i = 0; i < total; i++) {
+          if (Math.abs(i - this.currentPageIndex) > 4 && this.pageViews[i].hydrated) {
+            this.dehydratePageView(i);
+          }
+        }
+      }
+      const start = Math.max(0, this.currentPageIndex - 3);
+      const end = Math.min(total - 1, this.currentPageIndex + 3);
+      const targetDpr = this.getPageCanvasDpr();
+      for (let i = start; i <= end; i++) {
+        const v = this.pageViews[i];
+        if (!v.hydrated || Math.abs((v.renderedDpr || 0) - targetDpr) > 0.15) {
+          await this.renderSinglePageFull(i);
+        }
+      }
+    });
   }
 
   async renderSinglePageFull(pageIndex) {
@@ -1792,6 +2160,7 @@ class GoodNotesApp {
     const dim = getPageDimensions(page.orientation);
     const dpr = this.getPageCanvasDpr();
     view.renderedDpr = dpr;
+    view.hydrated = true;
 
     view.wrapper.style.width = `${Math.round(dim.width * this.zoomLevel)}px`;
     view.wrapper.style.height = `${Math.round(dim.height * this.zoomLevel)}px`;
@@ -1799,7 +2168,11 @@ class GoodNotesApp {
 
     const targetW = Math.round(dim.width * dpr);
     const targetH = Math.round(dim.height * dpr);
-    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
+    const activeStrokeSameDim = this.isDrawing && this.drawingPageIndex === pageIndex && view.inkCanvas.width === targetW;
+    const canvases = activeStrokeSameDim
+      ? [view.paperCanvas, view.hlCanvas]
+      : [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas];
+    for (const c of canvases) {
       if (c.width !== targetW) c.width = targetW;
       if (c.height !== targetH) c.height = targetH;
       c.style.width = '100%';
@@ -1815,8 +2188,13 @@ class GoodNotesApp {
         img = new Image();
         img.src = bgSrc;
         await new Promise((r) => { img.onload = r; img.onerror = r; });
+        if (this.pdfBgCache.size > 18) {
+          const oldestKey = this.pdfBgCache.keys().next().value;
+          this.pdfBgCache.delete(oldestKey);
+        }
         this.pdfBgCache.set(page.id + bgSrc.length, img);
       }
+      if (!view.hydrated) return;
       pctx.fillStyle = '#FFFFFF';
       pctx.fillRect(0, 0, dim.width, dim.height);
       pctx.drawImage(img, 0, 0, dim.width, dim.height);
@@ -1824,8 +2202,10 @@ class GoodNotesApp {
       renderPaperTemplate(pctx, dim.width, dim.height, page.template);
     }
 
-    this.redrawPageInk(pageIndex);
-    this.renderPageDomOverlays(pageIndex);
+    if (!activeStrokeSameDim) {
+      this.redrawPageInk(pageIndex);
+      this.renderPageDomOverlays(pageIndex);
+    }
   }
 
   updateAllPageSizesOnZoom() {
@@ -1836,7 +2216,7 @@ class GoodNotesApp {
       const dim = getPageDimensions(page.orientation);
       view.wrapper.style.width = `${Math.round(dim.width * this.zoomLevel)}px`;
       view.wrapper.style.height = `${Math.round(dim.height * this.zoomLevel)}px`;
-      this.renderPageDomOverlays(i);
+      if (view.hydrated) this.renderPageDomOverlays(i);
     }
     this.updateLassoPillPosition();
     this.updateZoomTargetOverlay();
@@ -1845,7 +2225,7 @@ class GoodNotesApp {
   redrawPageInk(pageIndex) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view) return;
+    if (!page || !view || !view.hydrated) return;
     const dim = getPageDimensions(page.orientation);
     const dpr = view.renderedDpr || (view.inkCanvas.width / dim.width) || 2;
 
@@ -1891,7 +2271,7 @@ class GoodNotesApp {
   commitStrokeIncremental(pageIndex, stroke) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view || !stroke) return;
+    if (!page || !view || !stroke || !view.hydrated) return;
     const canSee = !this.isItemLayerVisible || this.isItemLayerVisible(page, stroke.layerId);
     if (canSee) {
       const dim = getPageDimensions(page.orientation);
@@ -1920,7 +2300,7 @@ class GoodNotesApp {
   commitShapeIncremental(pageIndex, shape) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view || !shape) return;
+    if (!page || !view || !shape || !view.hydrated) return;
     const canSee = !this.isItemLayerVisible || this.isItemLayerVisible(page, shape.layerId);
     if (canSee) {
       const dim = getPageDimensions(page.orientation);
@@ -1943,7 +2323,7 @@ class GoodNotesApp {
   redrawPageInteraction(pageIndex) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view) return;
+    if (!page || !view || !view.hydrated) return;
     const dim = getPageDimensions(page.orientation);
     const dpr = view.renderedDpr || (view.interCanvas.width / dim.width) || 2;
     const ctx = view.interCanvas.getContext('2d');
@@ -2065,7 +2445,7 @@ class GoodNotesApp {
   renderPageDomOverlays(pageIndex) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view) return;
+    if (!page || !view || !view.hydrated) return;
     const dim = getPageDimensions(page.orientation);
 
     view.domOverlay.innerHTML = '';
@@ -2120,7 +2500,7 @@ class GoodNotesApp {
     for (const imgItem of (page.images || [])) {
       if (this.isItemLayerVisible && !this.isItemLayerVisible(page, imgItem.layerId)) continue;
       const wrap = document.createElement('div');
-      wrap.className = 'canvas-image-item selected';
+      wrap.className = `canvas-image-item selected${imgItem.mathLatex ? ' math-formula-item' : ''}`;
       wrap.style.left = `${imgItem.x}px`;
       wrap.style.top = `${imgItem.y}px`;
       wrap.style.width = `${imgItem.w}px`;
@@ -2361,6 +2741,7 @@ class GoodNotesApp {
 
       if (bestIdx !== this.currentPageIndex) {
         this.currentPageIndex = bestIdx;
+        this.scheduleViewportHydration();
         this.updateEditorHeaderState();
         this.attachZoomTargetToCurrentPage();
         if (this.zoomWindowOpen) this.renderZoomWindowCanvas();
@@ -2677,6 +3058,23 @@ class GoodNotesApp {
     this.pageViews.forEach((_, idx) => this.renderPageDomOverlays(idx));
   }
 
+  setNightPaperMode(enabled, announce = true) {
+    this.nightPaperMode = !!enabled;
+    try {
+      localStorage.setItem('grsy_night_paper_v1', this.nightPaperMode ? '1' : '0');
+    } catch {}
+    this.viewport?.classList.toggle('night-paper-mode', this.nightPaperMode);
+    this.zoomDock?.classList.toggle('night-paper-mode', this.nightPaperMode);
+    this.nightPaperBtn?.classList.toggle('active', this.nightPaperMode);
+    if (announce) {
+      this.showToast(
+        this.nightPaperMode
+          ? '🌙 Gece Göz Koruma açık (PDF çıktısı beyaz kalır)'
+          : '☀️ Beyaz kağıt görünümüne dönüldü'
+      );
+    }
+  }
+
   bindEditorEvents() {
     // Layer 1 Left Zone:
     document.getElementById('btn-back-library').addEventListener('click', () => this.backToLibrary());
@@ -2711,6 +3109,10 @@ class GoodNotesApp {
     });
 
     // Layer 1 Right Zone:
+    this.nightPaperBtn?.addEventListener('click', () => {
+      this.setNightPaperMode(!this.nightPaperMode, true);
+    });
+
     document.getElementById('btn-readonly-toggle').addEventListener('click', () => {
       this.setReadingFocusMode(true);
       this.showToast('Okuma Modu aktif');
@@ -3997,6 +4399,7 @@ class GoodNotesApp {
       }
 
       e.preventDefault();
+      if (!view.hydrated) this.ensurePageHydratedSync(pageIndex);
       // If ultra-fast stroke overlap occurred before previous pointerup finished, flush previous stroke cleanly
       if (this.isDrawing && this.currentStroke) {
         const prevIdx = this.drawingPageIndex;
@@ -5306,11 +5709,61 @@ class GoodNotesApp {
     return null;
   }
 
-  downloadBlob(blob, filename) {
+  async downloadBlob(blob, filename) {
+    const safeName = String(filename || 'belge').replace(/[\\/:*?"<>|]+/g, '_');
+
+    // Native iPadOS Share Sheet via Capacitor Filesystem + Share
+    const cap = window.Capacitor;
+    const fs = cap?.Plugins?.Filesystem;
+    const share = cap?.Plugins?.Share;
+    if (cap?.isNativePlatform?.() && fs && share) {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = '';
+        const chunk = 32768;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        const b64 = btoa(binary);
+        const writeRes = await fs.writeFile({
+          path: `exports/${safeName}`,
+          data: b64,
+          directory: 'CACHE',
+          recursive: true
+        });
+        await share.share({
+          title: safeName,
+          url: writeRes.uri,
+          dialogTitle: safeName
+        });
+        return;
+      } catch (err) {
+        const msg = String(err?.message || err || '').toLowerCase();
+        if (msg.includes('cancel') || msg.includes('dismiss') || msg.includes('abort')) {
+          return;
+        }
+      }
+    }
+
+    // Mobile Safari Web Share Level 2 Fallback
+    const isAppleTouch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1 && /iPad|iPhone|Macintosh/i.test(navigator.userAgent || '');
+    if (isAppleTouch && navigator.canShare && typeof File !== 'undefined') {
+      try {
+        const fileObj = new File([blob], safeName, { type: blob.type || 'application/octet-stream' });
+        if (navigator.canShare({ files: [fileObj] })) {
+          await navigator.share({ files: [fileObj], title: safeName });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    // Desktop browser download fallback
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = safeName;
     document.body.appendChild(a);
     a.click();
     a.remove();

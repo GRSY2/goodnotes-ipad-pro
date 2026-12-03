@@ -861,3 +861,65 @@ export async function importGoodnotesOrArchiveFiles(fileList, app, options = {})
     app.showToast(`✅ ${createdNotebooks.length} defter ve ${createdFolderCount} klasör Goodnotes'tan aktarıldı`);
   }
 }
+
+function base64ToUint8Array(b64) {
+  const clean = String(b64 || '').replace(/^data:[^;]+;base64,/, '');
+  const bin = atob(clean);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+/**
+ * Registers iPadOS "Open in GRSY Notes" / appUrlOpen listeners so .goodnotes,
+ * .pdf, .zip, or .grsynotes files opened from Files or Goodnotes import directly.
+ */
+export function setupIncomingFileBridge(app) {
+  const capApp = window.Capacitor?.Plugins?.App;
+  if (!capApp) return;
+
+  let lastUrl = '';
+  let lastUrlTime = 0;
+
+  async function handleIncomingFileUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return;
+    if (rawUrl === lastUrl && Date.now() - lastUrlTime < 3500) return;
+    lastUrl = rawUrl;
+    lastUrlTime = Date.now();
+
+    const cleanPath = rawUrl.split('?')[0];
+    let fileName = 'Belge.goodnotes';
+    try {
+      fileName = decodeURIComponent(cleanPath.split('/').pop() || 'Belge.goodnotes');
+    } catch {
+      fileName = cleanPath.split('/').pop() || 'Belge.goodnotes';
+    }
+
+    if (!/\.(goodnotes|pdf|zip|grsynotes|json)$/i.test(fileName)) {
+      if (rawUrl.toLowerCase().includes('goodnotes')) fileName = `${fileName}.goodnotes`;
+      else return;
+    }
+
+    const fs = window.Capacitor?.Plugins?.Filesystem;
+    if (!fs) return;
+
+    try {
+      app.showToast(`📥 "${fileName}" içe aktarılıyor...`);
+      const res = await fs.readFile({ path: rawUrl });
+      const u8 = base64ToUint8Array(res?.data);
+      const file = new File([u8], fileName);
+      await importGoodnotesOrArchiveFiles([file], app, { mode: 'new-notebook' });
+    } catch (err) {
+      console.error('Incoming file bridge error:', err);
+      app.showToast(`Dosya açılamadı: ${fileName}`);
+    }
+  }
+
+  capApp.addListener?.('appUrlOpen', (event) => {
+    if (event?.url) handleIncomingFileUrl(event.url);
+  });
+
+  capApp.getLaunchUrl?.().then((launch) => {
+    if (launch?.url) handleIncomingFileUrl(launch.url);
+  }).catch(() => {});
+}

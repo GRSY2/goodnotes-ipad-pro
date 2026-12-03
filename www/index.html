@@ -172,6 +172,10 @@
           <button class="seg-btn" data-sort="type">Tür</button>
         </div>
 
+        <div class="lib-sort-right-actions" id="lib-sort-right-actions">
+          <button class="hig-text-btn danger hidden" id="btn-empty-trash" title="Çöp Kutusundaki Tüm Öğeleri Kalıcı Olarak Sil">🗑️ Çöp Kutusunu Boşalt</button>
+        </div>
+
         <!-- Çoklu Seçim Aksiyon Çubuğu (Yalnızca seçim modunda görünür) -->
         <div class="multi-select-actions hidden" id="multi-select-bar">
           <span id="multi-select-count">0 seçildi</span>
@@ -181,6 +185,9 @@
           <button class="hig-text-btn primary" id="btn-batch-done">Bitti</button>
         </div>
       </div>
+
+      <!-- Renkli Belge Etiketi Filtre Çubuğu -->
+      <div class="lib-tag-bar hidden" id="lib-tag-bar"></div>
 
       <!-- Arama Sekmesi Görünümü (Yalnızca Sol Menüden "Arama" seçildiğinde görünür) -->
       <div class="lib-search-panel hidden" id="lib-search-panel">
@@ -278,6 +285,12 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="16" rx="2"/>
               <line x1="12" y1="4" x2="12" y2="20"/>
+            </svg>
+          </button>
+
+          <button class="hig-icon-btn" id="btn-night-paper" aria-label="Gece Göz Koruma Görünümü" title="Gece Göz Koruma (Koyu Kağıt Görünümü — PDF Çıktısını Etkilemez)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
           </button>
 

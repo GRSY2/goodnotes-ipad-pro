@@ -1,6 +1,6 @@
 {
   "name": "grsy-notes",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "GRSY Notes — iPad & Apple Pencil uyumlu kapsamlı not alma, PDF işaretleme ve iCloud Drive yedekleme uygulaması",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
     "sync:ios": "npm run build && npx cap sync ios"
   },
   "dependencies": {
+    "@capacitor/app": "^6.0.1",
     "@capacitor/core": "^6.2.0",
     "@capacitor/filesystem": "^6.0.1",
     "@capacitor/ios": "^6.2.0",
