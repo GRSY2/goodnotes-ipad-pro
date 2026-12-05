@@ -40,7 +40,7 @@ class GRSYBridgeViewController: CAPBridgeViewController, UIPencilInteractionDele
 public class GRSYBiometrics: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "GRSYBiometrics"
     public let jsName = "GRSYBiometrics"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise)
     ]
 

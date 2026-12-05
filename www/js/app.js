@@ -1786,6 +1786,7 @@ class GoodNotesApp {
 
   // ==================== 2. DOCUMENT EDITOR WORKSPACE (4 LAYERS) ====================
   async openNotebook(notebookId) {
+    if (this.isDrawing || this.isZoomDrawing) return;
     const request = ++this.notebookOpenRequest;
     try {
       while (this.dirtyNotebookSave) await this.saveActiveNotebook();
@@ -3900,7 +3901,8 @@ class GoodNotesApp {
     ctx.strokeStyle = st.border;
     ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.roundRect(8, 8, 304, 94, 22);
+    if (ctx.roundRect) ctx.roundRect(8, 8, 304, 94, 22);
+    else ctx.rect(8, 8, 304, 94);
     ctx.fill();
     ctx.stroke();
     ctx.font = '42px sans-serif';
@@ -4074,12 +4076,16 @@ class GoodNotesApp {
       const opts = readOpts();
       this.closePopover();
       if (!this.activeNotebook) return;
+      const notebook = this.activeNotebook;
       this.showToast('PDF hazırlanıyor...');
-      const blob = await exportNotebookToPdfBlob(this.activeNotebook, (c, t) => {
-        this.showToast(`PDF dışa aktarılıyor: ${c} / ${t}`);
-      }, opts);
-      this.downloadBlob(blob, `${this.activeNotebook.title}.pdf`);
-      this.showToast('PDF indirildi');
+      try {
+        const blob = await exportNotebookToPdfBlob(notebook, (c, t) => {
+          this.showToast(`PDF dışa aktarılıyor: ${c} / ${t}`);
+        }, opts);
+        await this.downloadBlob(blob, `${notebook.title}.pdf`);
+      } catch {
+        this.showToast('PDF dışa aktarılamadı');
+      }
     };
 
     document.getElementById('exp-cur-png').onclick = async () => {

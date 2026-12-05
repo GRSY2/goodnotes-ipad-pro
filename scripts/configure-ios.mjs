@@ -16,8 +16,8 @@ const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'packa
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric iOS version');
 const buildNumber = process.env.GITHUB_RUN_NUMBER || '2';
 if (!/^\d+$/.test(buildNumber)) throw new Error('Invalid iOS build number');
-plist = plist.replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${version}$2`);
-plist = plist.replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${buildNumber}$2`);
+plist = plist.replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/, (_, start, end) => start + version + end);
+plist = plist.replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/, (_, start, end) => start + buildNumber + end);
 
 // Enable iPad Split View & Slide Over multitasking cleanly without duplicate key
 if (plist.includes('<key>UIRequiresFullScreen</key>')) {

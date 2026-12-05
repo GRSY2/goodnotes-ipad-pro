@@ -102,6 +102,7 @@ export class AudioNoteRecorder {
 
     const stopPromise = new Promise((resolve, reject) => {
       this.mediaRecorder.onstop = async () => {
+        this.isStopping = true;
         const mimeType = this.mediaRecorder.mimeType || 'audio/mp4';
         const durationMs = Date.now() - this.startTimeMs;
         this.releaseRecordingDevices();
@@ -125,6 +126,11 @@ export class AudioNoteRecorder {
         } finally {
           this.releaseRecording();
         }
+      };
+      this.mediaRecorder.onerror = (event) => {
+        this.mediaRecorder.onstop = null;
+        reject(event.error || new Error('Ses kaydı kesildi'));
+        this.releaseRecording();
       };
     });
 

@@ -23,20 +23,20 @@ const filesToCopy = [
     dest: path.join(vendorDir, 'pdf-lib.min.js')
   },
   {
-    src: path.join(rootDir, 'node_modules', '@pdf-lib', 'fontkit', 'dist', 'fontkit.es.min.js'),
+    src: path.join(rootDir, 'node_modules', '@pdf-lib', 'fontkit', 'dist', 'fontkit.umd.min.js'),
     dest: path.join(vendorDir, 'fontkit.js')
   },
   {
     src: path.join(rootDir, 'node_modules', 'fflate', 'esm', 'browser.js'),
     dest: path.join(vendorDir, 'fflate.js')
   },
-  ...['latin', 'latin-ext'].map((subset) => ({
-    src: path.join(rootDir, 'node_modules', '@fontsource', 'noto-sans', 'files', `noto-sans-${subset}-400-normal.woff`),
-    dest: path.join(vendorDir, `noto-sans-${subset}.woff`)
-  })),
   {
-    src: path.join(rootDir, 'node_modules', '@fontsource', 'noto-sans', 'LICENSE'),
-    dest: path.join(vendorDir, 'noto-sans-LICENSE.txt')
+    src: path.join(__dirname, 'assets', 'NotoSans-Regular.ttf'),
+    dest: path.join(vendorDir, 'NotoSans-Regular.ttf')
+  },
+  {
+    src: path.join(__dirname, 'assets', 'NotoSans-OFL.txt'),
+    dest: path.join(vendorDir, 'NotoSans-OFL.txt')
   }
 ];
 

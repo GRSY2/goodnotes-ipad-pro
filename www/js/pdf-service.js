@@ -199,7 +199,8 @@ export async function renderFullPageToCanvas(page, scale = 2, opts = {}) {
         ctx.clip();
       } else if (item.mask === 'rounded') {
         ctx.beginPath();
-        ctx.roundRect(item.x, item.y, item.w, item.h, 24);
+        if (ctx.roundRect) ctx.roundRect(item.x, item.y, item.w, item.h, 24);
+        else ctx.rect(item.x, item.y, item.w, item.h);
         ctx.clip();
       }
       ctx.drawImage(img, item.x, item.y, item.w, item.h);
@@ -374,61 +375,51 @@ function loadImage(src) {
 }
 
 
-let pdfLibPromise;
-function getPdfLib() {
-  if (!pdfLibPromise) {
-    pdfLibPromise = new Promise((resolve, reject) => {
+const exportScripts = new Map();
+function getExportScript(file, globalName) {
+  if (!exportScripts.has(file)) {
+    exportScripts.set(file, new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = new URL('../vendor/pdf-lib.min.js', import.meta.url).href;
-      script.onload = () => window.PDFLib ? resolve(window.PDFLib) : reject(new Error('PDF mod?l? y?klenemedi'));
-      script.onerror = () => reject(new Error('PDF mod?l? y?klenemedi'));
+      script.src = new URL('../vendor/' + file, import.meta.url).href;
+      script.onload = () => window[globalName] ? resolve(window[globalName]) : reject(new Error('PDF modülü yüklenemedi'));
+      script.onerror = () => reject(new Error('PDF modülü yüklenemedi'));
       document.head.appendChild(script);
     }).catch((error) => {
-      pdfLibPromise = null;
+      exportScripts.delete(file);
       throw error;
-    });
+    }));
   }
-  return pdfLibPromise;
+  return exportScripts.get(file);
 }
 
-async function loadExportFonts(doc) {
-  const { default: fontkit } = await import('../vendor/fontkit.js');
+async function loadExportFont(doc) {
+  const fontkit = await getExportScript('fontkit.js', 'fontkit');
   doc.registerFontkit(fontkit);
-  return Promise.all(['latin', 'latin-ext'].map(async (subset) => {
-    const response = await fetch(new URL('../vendor/noto-sans-' + subset + '.woff', import.meta.url));
-    if (!response.ok) throw new Error('PDF yaz? tipi y?klenemedi');
-    const font = await doc.embedFont(await response.arrayBuffer(), { subset: true });
-    return { font, characters: new Set(font.getCharacterSet()) };
-  }));
+  const response = await fetch(new URL('../vendor/NotoSans-Regular.ttf', import.meta.url));
+  if (!response.ok) throw new Error('PDF yazı tipi yüklenemedi');
+  const font = await doc.embedFont(await response.arrayBuffer(), { subset: true });
+  return { font, characters: new Set(font.getCharacterSet()) };
 }
 
-function drawSearchableText(page, fonts, { text, x, y, size, maxWidth }) {
-  const runs = [];
-  for (const char of text.normalize('NFC')) {
-    const font = fonts.find((entry) => entry.characters.has(char.codePointAt(0)))?.font;
-    if (!font) continue;
-    const previous = runs[runs.length - 1];
-    if (previous?.font === font) previous.text += char;
-    else runs.push({ font, text: char });
-  }
-  const width = runs.reduce((sum, run) => sum + run.font.widthOfTextAtSize(run.text, size), 0);
+function drawSearchableText(page, { font, characters }, { text, x, y, size, maxWidth }) {
+  const supported = Array.from(text.normalize('NFC'), (char) => characters.has(char.codePointAt(0)) ? char : ' ').join('');
+  if (!supported.trim()) return;
+  const width = font.widthOfTextAtSize(supported, size);
   const fittedSize = width > maxWidth ? size * maxWidth / width : size;
-  for (const run of runs) {
-    page.drawText(run.text, { x, y, size: fittedSize, font: run.font });
-    x += run.font.widthOfTextAtSize(run.text, fittedSize);
-  }
+  page.drawText(supported, { x, y, size: fittedSize, font });
 }
 
 function jpegBlob(canvas) {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PDF sayfas? olu?turulamad?')), 'image/jpeg', 0.9);
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PDF sayfası oluşturulamadı')), 'image/jpeg', 0.9);
   });
 }
 
 export async function exportNotebookToPdfBlob(notebook, onProgress, exportOpts = {}) {
-  const { PDFDocument, pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode } = await getPdfLib();
+  const { PDFDocument, pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode } =
+    await getExportScript('pdf-lib.min.js', 'PDFLib');
   const doc = await PDFDocument.create();
-  let fonts;
+  let font;
   const pointPerPixel = 0.75;
   for (let i = 0; i < notebook.pages.length; i++) {
     if (onProgress) onProgress(i + 1, notebook.pages.length);
@@ -457,11 +448,11 @@ export async function exportNotebookToPdfBlob(notebook, onProgress, exportOpts =
         });
       }
       if (runs.length) {
-        fonts ||= await loadExportFonts(doc);
+        font ||= await loadExportFont(doc);
         page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible));
         for (const run of runs) {
           if (!run.text || ![run.x, run.y, run.size, run.width].every(Number.isFinite) || run.size <= 0 || run.width <= 0) continue;
-          drawSearchableText(page, fonts, {
+          drawSearchableText(page, font, {
             text: run.text,
             x: run.x * pointPerPixel,
             y: pageHeight - run.y * pointPerPixel,
