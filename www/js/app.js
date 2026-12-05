@@ -2955,12 +2955,15 @@ class GoodNotesApp {
   pushUndoSnapshot(pageIndex = this.currentPageIndex, deepGeometry = false) {
     const page = this.getPage(pageIndex);
     if (!page) return;
-    const key = page.id;
-    if (!this.undoStacks.has(key)) this.undoStacks.set(key, []);
-    const stack = this.undoStacks.get(key);
-    stack.push(this.snapshotPageState(page, deepGeometry));
+    this.pushPageUndoState(page.id, this.snapshotPageState(page, deepGeometry));
+  }
+
+  pushPageUndoState(pageId, state) {
+    if (!this.undoStacks.has(pageId)) this.undoStacks.set(pageId, []);
+    const stack = this.undoStacks.get(pageId);
+    stack.push(state);
     if (stack.length > 35) stack.shift();
-    this.redoStacks.set(key, []);
+    this.redoStacks.set(pageId, []);
   }
 
   undo() {
@@ -4842,17 +4845,7 @@ class GoodNotesApp {
       }
 
       if (this.currentStroke) {
-        // Scribble-to-Erase (Karalayınca Sil — zoom-aware)
-        if (this.activeTool === 'pen' && this.scribbleToErase) {
-          const scribble = detectScribbleGesture(this.currentStroke.points, this.zoomLevel);
-          if (scribble && applyScribbleErase(page, scribble)) {
-            this.currentStroke = null;
-            this.redrawPageInk(pageIndex);
-            this.scheduleSave();
-            this.showToast('Karalanan yazı silindi');
-            return;
-          }
-        }
+        if (this.tryScribbleErase(pageIndex, page)) return;
 
         if (this.activeTool === 'highlighter' && this.straightHighlighter && this.currentStroke.points.length >= 2) {
           const p0 = this.currentStroke.points[0];
@@ -4889,6 +4882,26 @@ class GoodNotesApp {
 
     ic.addEventListener('pointerup', finishPointer);
     ic.addEventListener('pointercancel', finishPointer);
+  }
+
+  tryScribbleErase(pageIndex, page) {
+    if (this.activeTool !== 'pen' || !this.scribbleToErase) return false;
+    const stroke = this.currentStroke;
+    const scribble = detectScribbleGesture(stroke.points, this.zoomLevel);
+    if (!scribble) return false;
+
+    // The pen-down snapshot precedes the stroke. Add the written stroke to
+    // the pre-erase state so one undo can recover it along with erased ink.
+    const { strokes, shapes } = page;
+    if (!applyScribbleErase(page, scribble)) return false;
+    const beforeErase = this.snapshotPageState({ ...page, strokes, shapes });
+    beforeErase.strokes.push(stroke);
+    this.pushPageUndoState(page.id, beforeErase);
+    this.currentStroke = null;
+    this.redrawPageInk(pageIndex);
+    this.scheduleSave();
+    this.showToast('Karalanan yazı silindi. Çizgiyi geri getirmek için Geri Al’a dokunun.');
+    return true;
   }
 
   tryHoldSnapCurrentStroke(pageIndex) {
@@ -5543,19 +5556,10 @@ class GoodNotesApp {
       if (!this.isZoomDrawing) return;
       this.isZoomDrawing = false;
       if (ev.pointerType === 'pen') this.lastPenEventAt = performance.now();
-      const idx = this.currentPageIndex;
+      const idx = this.drawingPageIndex;
       const page = this.getPage(idx);
       if (page && this.currentStroke) {
-        if (this.activeTool === 'pen' && this.scribbleToErase) {
-          const scribble = detectScribbleGesture(this.currentStroke.points, this.zoomLevel);
-          if (scribble && applyScribbleErase(page, scribble)) {
-            this.currentStroke = null;
-            this.redrawPageInk(idx);
-            this.scheduleSave();
-            this.showToast('Karalanan yazı silindi');
-            return;
-          }
-        }
+        if (this.tryScribbleErase(idx, page)) return;
         const committedStroke = this.currentStroke;
         page.strokes.push(committedStroke);
         this.currentStroke = null;
