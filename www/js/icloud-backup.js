@@ -252,6 +252,10 @@ export class ICloudBackupService {
     }
     const counts = await this.db.restoreBackupStores(records, overwrite);
     const restorePin = !localStorage.getItem(PREFS.pinHash) || overwrite;
+    if (restorePin && typeof data.preferences?.pinHash === 'string' && data.preferences.pinHash !== localStorage.getItem(PREFS.pinHash)) {
+      localStorage.removeItem('grsy_native_biometrics_v1');
+      localStorage.removeItem('grsy_webauthn_id_v1');
+    }
     for (const [key, storeKey] of Object.entries(PREFS)) {
       const value = data.preferences?.[key];
       const isLockSetting = key === 'pinHash' || key === 'pinHint';

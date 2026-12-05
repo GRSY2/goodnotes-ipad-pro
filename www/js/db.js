@@ -143,28 +143,32 @@ export class StorageDB {
       req.onerror = () => resolve([]);
     });
 
-    // Remove old cluttered demo notebooks & normalize all user notebooks to pure white papers
-    const demoIds = new Set(['nb-welcome', 'nb-planner', 'nb-dark-notes']);
     let remaining = 0;
 
     for (const nb of notebooks) {
-      if (demoIds.has(nb.id)) {
-        await this.delete('notebooks', nb.id);
-        continue;
-      }
+      let changed = false;
       const planMatch = (nb.title || '').match(/^Günlük Plan\s*[—-]\s*(\d{2})\.(\d{2})\.(\d{4})$/);
       if (planMatch && !nb.plannerDateKey) {
         nb.docType = 'daily-planner';
         nb.plannerDateKey = `${planMatch[3]}-${planMatch[2]}-${planMatch[1]}`;
+        changed = true;
       }
       if (nb.docType !== 'daily-planner') remaining++;
-      nb.defaultPaperColor = 'white';
-      nb.defaultTemplate = normalizeTemplateId(nb.defaultTemplate);
-      for (const p of (nb.pages || [])) {
-        p.paperColor = 'white';
-        p.template = p.pdfBgDataUrl ? 'blank' : normalizeTemplateId(p.template);
+      const template = normalizeTemplateId(nb.defaultTemplate);
+      if (!nb.defaultPaperColor || nb.defaultTemplate !== template) {
+        nb.defaultPaperColor ||= 'white';
+        nb.defaultTemplate = template;
+        changed = true;
       }
-      await this.put('notebooks', nb);
+      for (const p of (nb.pages || [])) {
+        const pageTemplate = p.pdfBgDataUrl ? 'blank' : normalizeTemplateId(p.template);
+        if (!p.paperColor || p.template !== pageTemplate) {
+          p.paperColor ||= 'white';
+          p.template = pageTemplate;
+          changed = true;
+        }
+      }
+      if (changed) await this.put('notebooks', nb);
     }
 
     if (remaining > 0) return;
