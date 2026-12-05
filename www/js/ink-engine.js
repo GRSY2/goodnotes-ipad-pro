@@ -231,7 +231,8 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
       pts,
       (p0, p1) => {
         const pressure = p1.p ?? 0.5;
-        return Math.max(0.18, baseSize * (0.78 + pressure * 0.65));
+        const tilt = Math.max(0, Math.min(1, p1.tilt || 0));
+        return Math.max(0.18, baseSize * (0.78 + pressure * 0.65) * (1 + 1.5 * tilt ** 2));
       },
       (c, x, y, r) => {
         // Deterministic paper grain scatter around core

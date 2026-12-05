@@ -132,8 +132,8 @@ class GoodNotesApp {
     this.readOnly = false; // Full-screen Reading / Focus Mode
 
     // 3. Tool & Stylus state
-    this.applePencilOnly = true; // iPad standard: pen/mouse draws, touch pans & pinches
     this.activeTool = 'pen'; // pen | eraser | highlighter | shape | lasso | tape | text | laser
+    this.previousTool = 'pen';
     this.penType = 'fountain'; // fountain | ball | brush | pencil
     this.penLineStyle = 'solid'; // solid | dashed | dotted
     this.unlockedIds = new Set();
@@ -184,7 +184,7 @@ class GoodNotesApp {
     this.drawingPageIndex = 0;
     this.activePointerId = null;
     this.activePointerType = null;
-    this.lastPenEventAt = 0;
+    this.lastPenEventAt = -Infinity;
     this.pointerDownPos = null;
     this.currentStroke = null;
     this.currentTape = null;
@@ -233,6 +233,8 @@ class GoodNotesApp {
 
     this.dirtyNotebookSave = false;
     this.saveDebounce = null;
+    this.notebookWrite = Promise.resolve();
+    this.notebookOpenRequest = 0;
   }
 
   async init() {
@@ -250,16 +252,27 @@ class GoodNotesApp {
     this.renderContextualRightGroup();
     this.setNightPaperMode(this.nightPaperMode, false);
     this.renderLibrary();
-    this.icloudBackup.scheduleAutoMirror();
     setupIncomingFileBridge(this);
+    window.addEventListener('grsy-pencil-tap', ({ detail }) => {
+      if (!this.activeNotebook || this.editorView.classList.contains('hidden') || this.readOnly || this.isDrawing || this.isZoomDrawing) return;
+      if (detail === 'previous') this.selectToolProgrammatically(this.previousTool);
+      if (detail === 'eraser') this.selectToolProgrammatically(this.activeTool === 'eraser' ? this.previousTool : 'eraser');
+      if (detail === 'palette') {
+        const anchor = document.querySelector('.tb-tool-btn.active[data-tool]');
+        if (anchor && ['pen', 'highlighter'].includes(this.activeTool)) {
+          const highlighter = this.activeTool === 'highlighter';
+          this.openColorPalettePopover(anchor, highlighter ? this.activeHlColorIdx : this.activePenColorIdx, highlighter);
+        }
+      }
+    });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden' && this.dirtyNotebookSave) {
-        this.saveActiveNotebook();
+        this.saveActiveNotebook().catch(() => {});
       }
     });
     window.addEventListener('pagehide', () => {
-      if (this.dirtyNotebookSave) this.saveActiveNotebook();
+      if (this.dirtyNotebookSave) this.saveActiveNotebook().catch(() => {});
     });
   }
 
@@ -612,21 +625,22 @@ class GoodNotesApp {
 
   openICloudBackupPopover(anchorEl) {
     const syncInfo = this.icloudBackup.getLastSyncInfo();
+    const android = this.icloudBackup.isAndroid;
     this.openAnchoredPopover(
       anchorEl,
       `
-        <div class="popover-title">☁️ iCloud Drive Yedekleme</div>
+        <div class="popover-title">☁️ ${android ? 'Yedekleme ve Geri Yükleme' : 'iCloud Drive Yedekleme'}</div>
         <div style="background:var(--hig-surface-secondary);border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:1.45;">
-          <div style="margin-bottom:4px;"><strong>Son iCloud Yedeği:</strong><br/><span style="color:var(--hig-blue);font-weight:600;">${this.escapeHtml(syncInfo.icloudText)}</span></div>
-          <div><strong>Otomatik Koruma (Dosyalar):</strong> <span style="color:var(--hig-green);font-weight:600;">Aktif</span> (${this.escapeHtml(syncInfo.autoText)})</div>
+          <div style="margin-bottom:4px;"><strong>Son Hazırlanan Yedek Dosyası:</strong><br/><span style="color:var(--hig-blue);font-weight:600;">${this.escapeHtml(syncInfo.exportText)}</span></div>
+          <div><strong>Uygulama İçi Otomatik Yedek:</strong> ${this.escapeHtml(syncInfo.autoText)}</div>
         </div>
         <div class="hig-menu-list">
           <button class="hig-menu-item" id="icloud-save-now" style="font-weight:600;color:var(--hig-blue);">
-            <span>☁️ iCloud Drive'a Şimdi Yedekle</span>
+            <span>☁️ Yedek Dosyasını Paylaş</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17.5 19H7a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 18.2 8.2a4.5 4.5 0 0 1-.7 10.8z"/><polyline points="9.5 13.5 12 11 14.5 13.5"/><line x1="12" y1="11" x2="12" y2="16.5"/></svg>
           </button>
           <button class="hig-menu-item" id="icloud-restore-file">
-            <span>📥 iCloud Drive'dan Yedek Yükle</span>
+            <span>📥 ${android ? 'Dosyadan Yedek Yükle' : "iCloud Drive'dan Yedek Yükle"}</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </button>
           <button class="hig-menu-item" id="icloud-import-gn">
@@ -639,7 +653,7 @@ class GoodNotesApp {
           </button>
         </div>
         <div style="font-size:11px;color:var(--hig-text-secondary);margin-top:8px;line-height:1.35;">
-          İpucu: <strong>"Dosyalara Kaydet (Save to Files) → iCloud Drive"</strong> seçerek tüm defterlerinizi Apple hesabınıza güvenle yedekleyebilirsiniz.
+          ${android ? 'Yedek dosyasını paylaşım menüsünden başka bir uygulamaya gönderebilirsiniz.' : 'Yedeği Apple hesabınıza kaydetmek için “Dosyalara Kaydet → iCloud Drive” seçeneğini kullanın.'}
         </div>
       `,
       310
@@ -647,13 +661,7 @@ class GoodNotesApp {
 
     document.getElementById('icloud-save-now').addEventListener('click', async () => {
       this.closePopover();
-      this.showToast('iCloud Drive yedeği hazırlanıyor...');
-      const res = await this.icloudBackup.backupToICloudDrive();
-      if (res.method === 'cancelled') {
-        this.showToast('Paylaşım kapatıldı');
-      } else {
-        this.showToast('iCloud Drive yedekleme penceresi açıldı');
-      }
+      await this.exportLibraryBackup();
     });
 
     document.getElementById('icloud-restore-file').addEventListener('click', () => {
@@ -675,13 +683,25 @@ class GoodNotesApp {
       this.closePopover();
       try {
         const res = await this.icloudBackup.restoreFromDeviceDocumentsMirror();
+        if (res.cancelled) return;
         await this.reloadLibraryData();
         this.renderLibrary();
+        this.icloudBackup.scheduleAutoMirror();
         this.showToast(`Otomatik yedekten ${res.notebooks} defter kurtarıldı`);
       } catch (err) {
         this.showToast(err?.message || 'Henüz otomatik yedek bulunamadı');
       }
     });
+  }
+
+  async exportLibraryBackup() {
+    try {
+      if (this.dirtyNotebookSave) await this.saveActiveNotebook();
+      const result = await this.icloudBackup.backupToICloudDrive();
+      if (result.method !== 'cancelled') this.showToast('Yedek dosyası hazırlandı');
+    } catch (error) {
+      this.showToast(error?.message || 'Yedek dosyası hazırlanamadı');
+    }
   }
 
   openSettingsGearPopover(anchorEl) {
@@ -714,7 +734,7 @@ class GoodNotesApp {
             <span style="color:var(--hig-text-secondary);font-size:13px;">${trashCount} öğe</span>
           </button>
           <button class="hig-menu-item" id="gear-open-icloud" style="color:var(--hig-blue);font-weight:600;">
-            <span>☁️ iCloud Drive Yedekleme</span>
+            <span>☁️ ${this.icloudBackup.isAndroid ? 'Yedekleme ve Geri Yükleme' : 'iCloud Drive Yedekleme'}</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17.5 19H7a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 18.2 8.2a4.5 4.5 0 0 1-.7 10.8z"/></svg>
           </button>
           <button class="hig-menu-item" id="gear-import-gn">
@@ -726,7 +746,7 @@ class GoodNotesApp {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </button>
           <button class="hig-menu-item" id="gear-import-backup">
-            <span>iCloud / Dosyalardan Geri Yükle</span>
+            <span>Dosyalardan Geri Yükle</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           </button>
         </div>
@@ -773,10 +793,7 @@ class GoodNotesApp {
 
     document.getElementById('gear-export-backup').addEventListener('click', async () => {
       this.closePopover();
-      const payload = await this.icloudBackup.buildFullBackupPayload();
-      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-      this.downloadBlob(blob, `GRSY-Notes-Yedek-${new Date().toISOString().slice(0, 10)}.json`);
-      this.showToast('GRSY Notes yedek dosyası indirildi');
+      await this.exportLibraryBackup();
     });
 
     document.getElementById('gear-import-backup').addEventListener('click', () => {
@@ -991,12 +1008,13 @@ class GoodNotesApp {
     if (!file) return;
     try {
       const res = await this.icloudBackup.restoreFromJsonString(await file.text());
+      if (res.cancelled) return;
       await this.reloadLibraryData();
       this.renderLibrary();
       this.icloudBackup.scheduleAutoMirror();
-      this.showToast(`iCloud yedeği yüklendi (${res.notebooks} defter)`);
-    } catch {
-      this.showToast('Geçersiz yedek dosyası');
+      this.showToast(`Yedek yüklendi (${res.notebooks} defter)`);
+    } catch (error) {
+      this.showToast(error instanceof SyntaxError ? 'Geçersiz yedek dosyası' : (error?.message || 'Yedek yüklenemedi'));
     }
   }
 
@@ -1081,7 +1099,7 @@ class GoodNotesApp {
     const titles = {
       documents: 'Belgeler',
       search: 'Arama',
-      shared: 'Paylaşılanlar',
+      shared: 'Paylaşım Listesi',
       favorites: 'Favoriler',
       marketplace: 'Pazar Yeri',
       calendar: 'Takvim ve Planlayıcı',
@@ -1261,6 +1279,7 @@ class GoodNotesApp {
       return n.pages.some((p) =>
         (p.outlineTitle || '').toLowerCase().includes(q) ||
         (p.texts || []).some((t) => (t.text || '').toLowerCase().includes(q)) ||
+        (p.pdfTextItems || []).map((item) => item.str).join(' ').toLowerCase().includes(q) ||
         (p.strokes || []).some((s) => (s.ocrText || '').toLowerCase().includes(q))
       );
     });
@@ -1584,7 +1603,7 @@ class GoodNotesApp {
           </div>
           <button class="hig-menu-item" id="ctx-toggle-lock"><span>${item.locked ? '🔓 Kilidi Kaldır' : '🔒 Şifre / Face ID ile Kilitle'}</span></button>
           <button class="hig-menu-item" id="ctx-move"><span>Taşı...</span></button>
-          <button class="hig-menu-item" id="ctx-share"><span>${item.shared ? 'Paylaşımı Kapat' : 'Paylaşıma Aç'}</span></button>
+          <button class="hig-menu-item" id="ctx-share"><span>${item.shared ? 'Paylaşım Listesinden Çıkar' : 'Paylaşım Listesine Ekle'}</span></button>
           <button class="hig-menu-item danger" id="ctx-trash"><span>Çöp Kutusuna Taşı</span></button>
         </div>
       `,
@@ -1708,7 +1727,7 @@ class GoodNotesApp {
       await db.put(storeName, item);
       await this.reloadLibraryData();
       this.renderLibrary();
-      this.showToast(item.shared ? 'Paylaşılanlar sekmesine eklendi' : 'Paylaşım kapatıldı');
+      this.showToast(item.shared ? 'Paylaşım listesine eklendi' : 'Paylaşım listesinden çıkarıldı');
     };
 
     document.getElementById('ctx-trash').onclick = async () => {
@@ -1767,8 +1786,15 @@ class GoodNotesApp {
 
   // ==================== 2. DOCUMENT EDITOR WORKSPACE (4 LAYERS) ====================
   async openNotebook(notebookId) {
+    const request = ++this.notebookOpenRequest;
+    try {
+      while (this.dirtyNotebookSave) await this.saveActiveNotebook();
+      await this.notebookWrite;
+    } catch {
+      return;
+    }
     const nb = await db.get('notebooks', notebookId);
-    if (!nb) return;
+    if (!nb || request !== this.notebookOpenRequest) return;
 
     if (nb.locked && !this.isItemUnlocked(nb.id)) {
       this.promptUnlockItem(nb, () => this.openNotebook(notebookId));
@@ -1780,6 +1806,13 @@ class GoodNotesApp {
     if (!this.openTabs.includes(notebookId)) {
       this.openTabs.push(notebookId);
     }
+    // An edit can arrive while IndexedDB reads the next notebook.
+    try {
+      while (this.dirtyNotebookSave) await this.saveActiveNotebook();
+    } catch {
+      return;
+    }
+    if (request !== this.notebookOpenRequest) return;
     this.activeNotebook = nb;
     this.currentPageIndex = 0;
     this.clearSelection();
@@ -1904,7 +1937,7 @@ class GoodNotesApp {
     this.closePopover();
     this.setReadingFocusMode(false);
     this.audioRecorder.stopPlayback();
-    if (this.audioRecorder.isRecording) await this.audioRecorder.stopRecording();
+    if (this.audioRecorder.isRecording) await this.finishAudioRecording();
     const wasDailyPlanner = !!this.isCalendarPlanner?.(this.activeNotebook);
     const closingId = this.activeNotebook?.id;
     await this.saveActiveNotebook();
@@ -2978,20 +3011,29 @@ class GoodNotesApp {
         this.saveDebounce = setTimeout(tryFlush, 1200);
         return;
       }
-      this.saveActiveNotebook();
+      this.saveActiveNotebook().catch(() => {});
     };
     this.saveDebounce = setTimeout(tryFlush, 1800);
   }
 
   async saveActiveNotebook() {
     clearTimeout(this.saveDebounce);
+    const notebook = this.activeNotebook;
+    if (!notebook) return;
     this.dirtyNotebookSave = false;
-    if (!this.activeNotebook) return;
-    this.activeNotebook.updatedAt = Date.now();
-    await db.put('notebooks', this.activeNotebook);
-    const idx = this.notebooks.findIndex((n) => n.id === this.activeNotebook.id);
-    if (idx !== -1) this.notebooks[idx] = this.activeNotebook;
-    this.icloudBackup?.scheduleAutoMirror();
+    notebook.updatedAt = Date.now();
+    const write = this.notebookWrite.catch(() => {}).then(() => db.put('notebooks', notebook));
+    this.notebookWrite = write;
+    try {
+      await write;
+      const idx = this.notebooks.findIndex((n) => n.id === notebook.id);
+      if (idx !== -1) this.notebooks[idx] = notebook;
+      this.icloudBackup?.scheduleAutoMirror();
+    } catch (error) {
+      if (this.activeNotebook === notebook) this.dirtyNotebookSave = true;
+      this.showToast('Defter kaydedilemedi. Depolamayı kontrol edip yeniden deneyin.');
+      throw error;
+    }
   }
 
   makeDraggable(el, model, pageIndex) {
@@ -3152,6 +3194,7 @@ class GoodNotesApp {
           return;
         }
         this.closePopover();
+        this.previousTool = this.activeTool;
         this.activeTool = clickedTool;
         this.clearSelection();
         document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => b.classList.remove('active'));
@@ -3224,6 +3267,7 @@ class GoodNotesApp {
   }
 
   selectToolProgrammatically(toolName) {
+    if (toolName !== this.activeTool) this.previousTool = this.activeTool;
     this.activeTool = toolName;
     document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tool === toolName);
@@ -3784,8 +3828,11 @@ class GoodNotesApp {
       this.activeNotebook.pages.forEach((p, idx) => {
         const titleHit = (p.outlineTitle || '').toLowerCase().includes(q);
         const txtHit = (p.texts || []).find((t) => (t.text || '').toLowerCase().includes(q));
-        if (titleHit || txtHit) {
-          hits.push({ idx, snippet: txtHit ? txtHit.text.slice(0, 48) : p.outlineTitle });
+        const pdfText = (p.pdfTextItems || []).map((item) => item.str).join(' ');
+        const pdfIndex = pdfText.toLowerCase().indexOf(q);
+        if (titleHit || txtHit || pdfIndex >= 0) {
+          const snippet = txtHit?.text || (pdfIndex >= 0 ? pdfText.slice(Math.max(0, pdfIndex - 14)) : p.outlineTitle);
+          hits.push({ idx, snippet: snippet.slice(0, 72) });
         }
       });
 
@@ -4011,7 +4058,7 @@ class GoodNotesApp {
           <button class="hig-menu-item" id="exp-cur-png"><span>Görüntü (PNG) Olarak İndir</span></button>
           <button class="hig-menu-item" id="exp-cur-jpg"><span>Görüntü (JPEG) Olarak İndir</span></button>
           <button class="hig-menu-item" id="exp-gn-doc"><span>GRSY Notes Belgesi (.grsynotes)</span></button>
-          <button class="hig-menu-item" id="exp-icloud-full" style="color:var(--hig-blue);font-weight:600;"><span>☁️ Tüm Kütüphaneyi iCloud Drive'a Yedekle</span></button>
+          <button class="hig-menu-item" id="exp-icloud-full" style="color:var(--hig-blue);font-weight:600;"><span>☁️ ${this.icloudBackup.isAndroid ? 'Tüm Kütüphanenin Yedeğini Paylaş' : "Tüm Kütüphaneyi iCloud Drive'a Yedekle"}</span></button>
         </div>
       `,
       290
@@ -4067,8 +4114,7 @@ class GoodNotesApp {
 
     document.getElementById('exp-icloud-full').onclick = async () => {
       this.closePopover();
-      await this.saveActiveNotebook();
-      await this.icloudBackup.backupToICloudDrive();
+      await this.exportLibraryBackup();
     };
   }
 
@@ -4360,6 +4406,8 @@ class GoodNotesApp {
     }, { passive: false });
 
     ic.addEventListener('pointerdown', (e) => {
+      if (this.isZoomDrawing && e.pointerType !== 'touch') return;
+      if (!this.readOnly && e.pointerType === 'touch' && ((this.isDrawing && this.activePointerType === 'pen') || this.isZoomDrawing || (performance.now() - this.lastPenEventAt < 580))) return;
       if (!this.popover.classList.contains('hidden')) this.closePopover();
       const pageIndex = view.pageIndex;
       if (this.currentPageIndex !== pageIndex) {
@@ -4368,18 +4416,22 @@ class GoodNotesApp {
         this.attachZoomTargetToCurrentPage();
       }
 
-      if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
+      const isPen = e.pointerType === 'pen';
+      if (isPen) {
+        this.lastPenEventAt = performance.now();
+        if (!this.readOnly && this.touchPointers.size) {
+          this.touchPointers.clear();
+          this.gestureMoved = true;
+          if (this.pullDistance > 0) this.updatePullVisual(0);
+        }
+      }
       refreshCachedBounds();
       const pt = toPageCoords(e.clientX, e.clientY);
       this.pointerDownPos = { clientX: e.clientX, clientY: e.clientY, pt };
       const isTouch = e.pointerType === 'touch';
 
-      // iPad Standard: Finger ('touch') ALWAYS pans & pinches (never accidentally draws!); Reading Mode also pans
-      if (this.readOnly || (isTouch && this.applePencilOnly)) {
-        // Palm rejection: ignore stray palm touches while Apple Pencil is writing or between rapid consecutive strokes
-        if (!this.readOnly && isTouch && ((this.isDrawing && this.activePointerType === 'pen') || (performance.now() - this.lastPenEventAt < 580))) {
-          return;
-        }
+      // Touch navigates the page, including when the tablet has an active stylus.
+      if (this.readOnly || isTouch) {
         if (this.pinchState) return;
         ic.setPointerCapture(e.pointerId);
         this.touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, prevX: e.clientX, prevY: e.clientY, pt });
@@ -4543,7 +4595,7 @@ class GoodNotesApp {
       this.isDrawing = true;
       this.drawingPageIndex = pageIndex;
       this.activePointerId = e.pointerId;
-      const pressure = e.pointerType === 'pen' ? (e.pressure || 0.5) : 0.5;
+      const pressure = e.pointerType === 'pen' ? e.pressure : 0.5;
       this.currentStroke = {
         id: uid('stk'),
         layerId: pageForLayer?.activeLayerId || 'layer-default',
@@ -4556,7 +4608,7 @@ class GoodNotesApp {
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
         audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
         audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),
-        points: [{ x: startPt.x, y: startPt.y, p: pressure }]
+        points: [{ x: startPt.x, y: startPt.y, p: pressure, tilt: this.getPenTilt(e) }]
       };
       this.lastMovePt = startPt;
       this.redrawPageInteraction(pageIndex);
@@ -4644,9 +4696,9 @@ class GoodNotesApp {
         }
 
         if (this.currentStroke) {
-          const pressure = ev.pointerType === 'pen' ? (ev.pressure || 0.5) : 0.5;
+          const pressure = ev.pointerType === 'pen' ? ev.pressure : 0.5;
           const rulerRes = snapPointToRuler(pt, this.ruler);
-          let nextPt = { x: rulerRes.pt.x, y: rulerRes.pt.y, p: pressure };
+          let nextPt = { x: rulerRes.pt.x, y: rulerRes.pt.y, p: pressure, tilt: this.getPenTilt(ev) };
           const prevPt = this.currentStroke.points[this.currentStroke.points.length - 1];
           if (!rulerRes.snapped) {
             nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0.32);
@@ -4679,6 +4731,10 @@ class GoodNotesApp {
         this.touchPointers.delete(e.pointerId);
 
         if (this.touchPointers.size === 0) {
+          if (e.type === 'pointercancel') {
+            if (this.pullDistance > 0) this.updatePullVisual(0);
+            return;
+          }
           if (this.pullDistance >= PULL_THRESHOLD_PX) {
             this.triggerPulledNewPage();
             return;
@@ -5223,15 +5279,14 @@ class GoodNotesApp {
       return;
     }
 
-    // 6. Metne Dönüştür (Convert Handwriting to Editable Text Box)
     if (act === 'totext') {
       const b = this.selection.bounds;
       const existingTxt = page.texts.filter((t) => this.selection.texts.has(t.id)).map((t) => t.text).join(' ');
       this.openAnchoredPopover(
         anchorBtn,
         `
-          <div class="popover-title">El Yazısını Metne Dönüştür</div>
-          <textarea id="ocr-convert-inp" class="form-input" rows="3" placeholder="Dönüştürülecek metni onaylayın veya düzenleyin...">${this.escapeHtml(existingTxt || 'Dönüştürülen Not')}</textarea>
+          <div class="popover-title">Seçime Metin Ekle</div>
+          <textarea id="ocr-convert-inp" class="form-input" rows="3" placeholder="Eklenecek metni yazın…">${this.escapeHtml(existingTxt)}</textarea>
           <div style="display:flex;gap:8px;">
             <button class="hig-btn-secondary" id="ocr-copy-only" style="flex:1;font-size:13px;">Kopyala</button>
             <button class="hig-btn-primary" id="ocr-replace-btn" style="flex:1;font-size:13px;">Sayfaya Yerleştir</button>
@@ -5242,17 +5297,21 @@ class GoodNotesApp {
       const area = document.getElementById('ocr-convert-inp');
       setTimeout(() => { area.focus(); area.select(); }, 20);
 
-      document.getElementById('ocr-copy-only').onclick = () => {
-        navigator.clipboard?.writeText(area.value);
-        this.closePopover();
-        this.showToast('Metin panoya kopyalandı');
+      document.getElementById('ocr-copy-only').onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(area.value);
+          this.closePopover();
+          this.showToast('Metin panoya kopyalandı');
+        } catch {
+          area.select();
+          this.showToast('Metni kopyalamak için sistem menüsünü kullanın');
+        }
       };
 
       document.getElementById('ocr-replace-btn').onclick = () => {
         const val = area.value.trim();
         if (!val) return;
         this.pushUndoSnapshot(idx);
-        page.strokes = page.strokes.filter((s) => !this.selection.strokes.has(s.id));
         page.texts.push({
           id: uid('txt'),
           x: Math.max(20, b.x),
@@ -5401,11 +5460,13 @@ class GoodNotesApp {
       return { rx, x: this.zoomBox.x + rx * this.zoomBox.w, y: this.zoomBox.y + ry * this.zoomBox.h };
     };
 
+    let zoomPointerId = null;
     zc.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'touch' && this.applePencilOnly) return;
+      if (this.readOnly || e.pointerType === 'touch' || zoomPointerId !== null || this.isDrawing) return;
       if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
       e.preventDefault();
       zc.setPointerCapture(e.pointerId);
+      zoomPointerId = e.pointerId;
       const pt = toZoomPageCoords(e.clientX, e.clientY);
 
       if (this.zoomAutoArmed && pt.rx < 0.45) {
@@ -5417,6 +5478,11 @@ class GoodNotesApp {
       this.pushUndoSnapshot(this.currentPageIndex);
       this.isZoomDrawing = true;
       this.drawingPageIndex = this.currentPageIndex;
+      if (this.activeTool === 'eraser') {
+        this.eraseAtPoint(this.drawingPageIndex, mapped.x, mapped.y);
+        this.renderZoomWindowCanvas();
+        return;
+      }
       this.currentStroke = {
         id: uid('stk'),
         tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
@@ -5427,29 +5493,32 @@ class GoodNotesApp {
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
         audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
         audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),
-        points: [{ x: mapped.x, y: mapped.y, p: e.pressure || 0.5 }]
+        points: [{ x: mapped.x, y: mapped.y, p: e.pointerType === 'pen' ? e.pressure : 0.5, tilt: this.getPenTilt(e) }]
       };
       this.renderZoomWindowCanvas();
     });
 
     zc.addEventListener('pointermove', (e) => {
-      if (!this.isZoomDrawing || !this.currentStroke) return;
+      if (e.pointerId !== zoomPointerId || !this.isZoomDrawing) return;
       if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
       e.preventDefault();
       const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of (events.length ? events : [e])) {
         const pt = toZoomPageCoords(ev.clientX, ev.clientY);
         if (pt.rx > 0.76) this.zoomAutoArmed = true;
-        this.currentStroke.points.push({ x: pt.x, y: pt.y, p: ev.pressure || 0.5 });
+        if (this.activeTool === 'eraser') this.eraseAtPoint(this.drawingPageIndex, pt.x, pt.y);
+        else this.currentStroke?.points.push({ x: pt.x, y: pt.y, p: ev.pointerType === 'pen' ? ev.pressure : 0.5, tilt: this.getPenTilt(ev) });
       }
       this.redrawPageInteraction(this.currentPageIndex);
       this.renderZoomWindowCanvas();
     });
 
     const endZoomStroke = (ev) => {
+      if (ev.pointerId !== zoomPointerId) return;
+      zoomPointerId = null;
       if (!this.isZoomDrawing) return;
       this.isZoomDrawing = false;
-      if (ev?.pointerType === 'pen') this.lastPenEventAt = performance.now();
+      if (ev.pointerType === 'pen') this.lastPenEventAt = performance.now();
       const idx = this.currentPageIndex;
       const page = this.getPage(idx);
       if (page && this.currentStroke) {
@@ -5472,6 +5541,14 @@ class GoodNotesApp {
     };
     zc.addEventListener('pointerup', endZoomStroke);
     zc.addEventListener('pointercancel', endZoomStroke);
+  }
+
+  getPenTilt(event) {
+    if (event.pointerType !== 'pen') return 0;
+    if (event.altitudeAngle > 0 && event.altitudeAngle <= Math.PI / 2) {
+      return Math.cos(event.altitudeAngle);
+    }
+    return Math.min(1, Math.hypot(event.tiltX || 0, event.tiltY || 0) / 90);
   }
 
   advanceZoomBoxRight() {
@@ -5557,8 +5634,7 @@ class GoodNotesApp {
     document.getElementById('btn-audio-rec').addEventListener('click', async (e) => {
       if (!this.activeNotebook) return;
       if (this.audioRecorder.isRecording) {
-        await this.audioRecorder.stopRecording();
-        this.showToast('Ses kaydı kaydedildi');
+        await this.finishAudioRecording();
         return;
       }
       const recs = await db.getAudioForNotebook(this.activeNotebook.id);
@@ -5576,6 +5652,14 @@ class GoodNotesApp {
       this.showToast('Ses kaydı başladı');
     } catch {
       this.showToast('Mikrofon izni alınamadı');
+    }
+  }
+
+  async finishAudioRecording() {
+    try {
+      if (await this.audioRecorder.stopRecording()) this.showToast('Ses kaydı kaydedildi');
+    } catch {
+      this.showToast('Ses kaydı kaydedilemedi. Depolama alanını kontrol edin.');
     }
   }
 
@@ -5679,7 +5763,7 @@ class GoodNotesApp {
         <strong>Kayıt Sürüyor (${formatDuration(elapsed)})</strong>
         <button class="tb-mini-pill" id="bar-stop-rec">Durdur</button>
       `;
-      document.getElementById('bar-stop-rec').onclick = () => this.audioRecorder.stopRecording();
+      document.getElementById('bar-stop-rec').onclick = () => this.finishAudioRecording();
       clearTimeout(this._recUiTick);
       this._recUiTick = setTimeout(() => this.renderAudioStatusBar(), 500);
     } else if (this.audioRecorder.activeRecording) {

@@ -71,6 +71,49 @@ export class StorageDB {
     });
   }
 
+  async readBackupStores(names) {
+    await this.init();
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(names, 'readonly');
+      const data = {};
+      for (const name of names) {
+        const request = tx.objectStore(name).getAll();
+        request.onsuccess = () => { data[name] = request.result; };
+      }
+      tx.oncomplete = () => resolve(data);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async restoreBackupStores(data, overwrite) {
+    await this.init();
+    return new Promise((resolve, reject) => {
+      const names = Object.keys(data);
+      const tx = this.db.transaction(names, 'readwrite');
+      const counts = Object.fromEntries(names.map((name) => [name, 0]));
+      tx.oncomplete = () => resolve(counts);
+      tx.onabort = () => reject(tx.error || new Error('Geri yükleme tamamlanamadı'));
+      try {
+        for (const name of names) {
+          const store = tx.objectStore(name);
+          for (const record of data[name]) {
+            const request = overwrite ? store.put(record) : store.add(record);
+            request.onsuccess = () => { counts[name]++; };
+            if (!overwrite) request.onerror = (event) => {
+              if (request.error?.name === 'ConstraintError') {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            };
+          }
+        }
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    });
+  }
+
   async delete(storeName, id) {
     await this.init();
     return new Promise((resolve, reject) => {

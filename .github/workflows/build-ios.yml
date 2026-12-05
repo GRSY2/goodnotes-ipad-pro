@@ -26,7 +26,7 @@ jobs:
       - name: Install Dependencies & Bundle Offline Vendor Libraries
         run: |
           for f in www/js/*.js; do node --check "$f"; done
-          npm install
+          npm ci
           npm run build
 
       - name: Generate & Configure Capacitor iOS Project

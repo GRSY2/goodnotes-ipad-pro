@@ -3,7 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const plistPath = path.resolve(__dirname, '..', 'ios', 'App', 'App', 'Info.plist');
+const iosAppDir = path.resolve(__dirname, '..', 'ios', 'App', 'App');
+const plistPath = path.join(iosAppDir, 'Info.plist');
 
 if (!fs.existsSync(plistPath)) {
   console.log('Info.plist not found yet, skipping plist customization.');
@@ -11,6 +12,12 @@ if (!fs.existsSync(plistPath)) {
 }
 
 let plist = fs.readFileSync(plistPath, 'utf8');
+const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric iOS version');
+const buildNumber = process.env.GITHUB_RUN_NUMBER || '2';
+if (!/^\d+$/.test(buildNumber)) throw new Error('Invalid iOS build number');
+plist = plist.replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${version}$2`);
+plist = plist.replace(/(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${buildNumber}$2`);
 
 // Enable iPad Split View & Slide Over multitasking cleanly without duplicate key
 if (plist.includes('<key>UIRequiresFullScreen</key>')) {
@@ -108,4 +115,18 @@ if (additions) {
 }
 
 fs.writeFileSync(plistPath, plist, 'utf8');
+const storyboardPath = path.join(iosAppDir, 'Base.lproj', 'Main.storyboard');
+let storyboard = fs.readFileSync(storyboardPath, 'utf8');
+if (!storyboard.includes('customClass="GRSYBridgeViewController"')) {
+  const bridgeClass = /customClass="CAPBridgeViewController"\s+customModule="Capacitor"(?:\s+customModuleProvider="target")?/;
+  if (!bridgeClass.test(storyboard)) throw new Error('Capacitor storyboard bridge class not found');
+  storyboard = storyboard.replace(bridgeClass, 'customClass="GRSYBridgeViewController" customModule="App" customModuleProvider="target"');
+  fs.writeFileSync(storyboardPath, storyboard, 'utf8');
+}
+
+const delegatePath = path.join(iosAppDir, 'AppDelegate.swift');
+const marker = '// GRSY native integrations';
+const delegate = fs.readFileSync(delegatePath, 'utf8').split(marker)[0].trimEnd();
+const nativeSource = fs.readFileSync(path.join(__dirname, 'GRSYNative.swift'), 'utf8').replace(/^\uFEFF/, '');
+fs.writeFileSync(delegatePath, `${delegate}\n\n${marker}\n${nativeSource}\n`, 'utf8');
 console.log('Successfully updated Info.plist for iPad permissions and Split View multitasking.');

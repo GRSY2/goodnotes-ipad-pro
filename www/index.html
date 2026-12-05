@@ -55,7 +55,7 @@
             <circle cx="17" cy="9" r="2.5"/>
             <path d="M16.5 13.8c2.4.3 4.5 2.1 4.5 4.7"/>
           </svg>
-          <span>Paylaşılanlar</span>
+          <span>Paylaşım Listesi</span>
         </button>
 
         <!-- 4. Favoriler -->
@@ -146,7 +146,7 @@
           </button>
 
           <!-- iCloud Drive Yedekleme & Eşitleme -->
-          <button class="hig-icon-btn" id="btn-icloud-sync" title="iCloud Drive Yedekleme & Geri Yükleme">
+          <button class="hig-icon-btn" id="btn-icloud-sync" title="Yedekleme ve Geri Yükleme">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M17.5 19H7a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 18.2 8.2a4.5 4.5 0 0 1-.7 10.8z"/>
               <polyline points="9.5 13.5 12 11 14.5 13.5"/>
@@ -193,7 +193,7 @@
       <div class="lib-search-panel hidden" id="lib-search-panel">
         <div class="hig-search-field">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="text" id="global-search-input" placeholder="Belgelerde, metinlerde ve el yazısı notlarda ara..." />
+          <input type="text" id="global-search-input" placeholder="Defterlerde, metinlerde ve PDF’lerde ara…" />
           <button class="hig-clear-btn hidden" id="btn-clear-search">✕</button>
         </div>
       </div>
@@ -490,7 +490,7 @@
           </button>
 
           <!-- Yapay Zeka, Matematik Çözücü & 2B Grafik (AI Assistant) -->
-          <button class="tb-tool-btn" id="btn-ai-assistant" title="Yapay Zeka, Matematik Çözücü, 2B Grafik ve Zihin Haritası">
+          <button class="tb-tool-btn" id="btn-ai-assistant" title="Matematik, Grafik, Metin ve Zihin Haritası">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
               <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
@@ -561,7 +561,7 @@
           <button data-lasso-act="color">Renk Değiştir</button>
           <button data-lasso-act="restyle">Stil Düzenle</button>
           <button data-lasso-act="tomath">∑ Formüle Dönüştür</button>
-          <button data-lasso-act="totext">Metne Dönüştür</button>
+          <button data-lasso-act="totext">Seçime Metin Ekle</button>
           <button data-lasso-act="space">Aralık Aç</button>
           <button data-lasso-act="screenshot">Ekran Görüntüsü Al</button>
         </div>
@@ -776,6 +776,23 @@
       </div>
       <div class="modal-body" id="stats-modal-body"></div>
     </div>
+  </div>
+
+  <div id="backup-password-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="backup-password-title">
+    <form class="modal-card" id="backup-password-form">
+      <div class="modal-header"><h2 id="backup-password-title">Yedek Parolası</h2></div>
+      <div class="modal-body">
+        <label class="form-label" for="backup-password">Parola</label>
+        <input id="backup-password" class="form-input" type="password" autocomplete="off">
+        <label id="backup-password-confirmation">
+          <span class="form-label">Parolayı Tekrar Girin</span>
+          <input id="backup-password-repeat" class="form-input" type="password" autocomplete="off">
+        </label>
+        <p id="backup-password-error" role="alert"></p>
+        <button class="hig-btn-secondary" id="backup-password-cancel" type="button">Vazgeç</button>
+        <button class="hig-btn-primary" type="submit">Devam Et</button>
+      </div>
+    </form>
   </div>
 
   <!-- Gizli Dosya Girişleri -->

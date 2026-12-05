@@ -8,6 +8,8 @@ export class AudioNoteRecorder {
     this.stream = null;
     this.chunks = [];
     this.isRecording = false;
+    this.isStarting = false;
+    this.isStopping = false;
     this.recordingId = null;
     this.startTimeMs = 0;
 
@@ -34,7 +36,19 @@ export class AudioNoteRecorder {
   }
 
   async startRecording(notebookId, pageIndex) {
-    if (this.isRecording) return;
+    if (this.isRecording || this.isStarting) return;
+    this.isStarting = true;
+    try {
+      return await this.beginRecording(notebookId, pageIndex);
+    } catch (error) {
+      this.releaseRecording();
+      throw error;
+    } finally {
+      this.isStarting = false;
+    }
+  }
+
+  async beginRecording(notebookId, pageIndex) {
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 
     const mimeCandidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', ''];
@@ -86,37 +100,36 @@ export class AudioNoteRecorder {
       if (e.data && e.data.size > 0) this.chunks.push(e.data);
     };
 
-    const stopPromise = new Promise((resolve) => {
+    const stopPromise = new Promise((resolve, reject) => {
       this.mediaRecorder.onstop = async () => {
-        if (this.recognition) {
-          try { this.recognition.stop(); } catch { /* ignore */ }
-          this.recognition = null;
-        }
+        const mimeType = this.mediaRecorder.mimeType || 'audio/mp4';
         const durationMs = Date.now() - this.startTimeMs;
-        const blob = new Blob(this.chunks, { type: this.mediaRecorder.mimeType || 'audio/mp4' });
-        const dataUrl = await blobToDataUrl(blob);
-        const fullText = this.transcriptSegments.map((s) => s.text).join('. ');
-        const record = {
-          id: this.recordingId,
-          notebookId,
-          pageIndex,
-          createdAt: this.startTimeMs,
-          durationMs,
-          dataUrl,
-          transcript: this.transcriptSegments,
-          summary: summarizeTranscriptText(fullText)
-        };
-        await this.db.put('audioRecordings', record);
-        if (this.stream) {
-          this.stream.getTracks().forEach((t) => t.stop());
-          this.stream = null;
+        this.releaseRecordingDevices();
+        try {
+          const dataUrl = await blobToDataUrl(new Blob(this.chunks, { type: mimeType }));
+          const fullText = this.transcriptSegments.map((s) => s.text).join('. ');
+          const record = {
+            id: this.recordingId,
+            notebookId,
+            pageIndex,
+            createdAt: this.startTimeMs,
+            durationMs,
+            dataUrl,
+            transcript: this.transcriptSegments,
+            summary: summarizeTranscriptText(fullText)
+          };
+          await this.db.put('audioRecordings', record);
+          resolve(record);
+        } catch (error) {
+          reject(error);
+        } finally {
+          this.releaseRecording();
         }
-        this.isRecording = false;
-        if (this.onStateChange) this.onStateChange();
-        resolve(record);
       };
     });
 
+    // A recorder can stop on its own before the user taps Stop.
+    stopPromise.catch(() => {});
     this.stopPromise = stopPromise;
     this.mediaRecorder.start(250);
     this.isRecording = true;
@@ -126,10 +139,35 @@ export class AudioNoteRecorder {
 
   async stopRecording() {
     if (!this.isRecording || !this.mediaRecorder) return null;
-    this.mediaRecorder.stop();
+    if (!this.isStopping) {
+      this.isStopping = true;
+      try {
+        if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+      } catch (error) {
+        this.releaseRecording();
+        throw error;
+      }
+    }
     return this.stopPromise;
   }
 
+  releaseRecordingDevices() {
+    if (this.recognition) {
+      try { this.recognition.stop(); } catch { /* already stopped */ }
+      this.recognition = null;
+    }
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+  }
+
+  releaseRecording() {
+    this.releaseRecordingDevices();
+    this.mediaRecorder = null;
+    this.chunks = [];
+    this.isRecording = false;
+    this.isStopping = false;
+    this.onStateChange?.();
+  }
   playRecording(record) {
     this.stopPlayback();
     this.activeRecording = record;

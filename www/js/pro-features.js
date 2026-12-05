@@ -11,6 +11,7 @@ import { getPageDimensions } from './templates.js';
 const PIN_HASH_KEY = 'grsy_pin_hash_v1';
 const PIN_HINT_KEY = 'grsy_pin_hint_v1';
 const WEBAUTHN_ID_KEY = 'grsy_webauthn_id_v1';
+const NATIVE_BIOMETRICS_KEY = 'grsy_native_biometrics_v1';
 const PEN_PRESETS_KEY = 'grsy_pen_presets_v1';
 const STUDY_STATS_KEY = 'grsy_study_stats_v1';
 
@@ -449,7 +450,7 @@ export function installProFeatures(app) {
     app.showToast('🔒 Tüm kilitli defter ve klasörler kilitlendi');
   };
 
-  function runPinModal({ mode, title, subtitle, targetName = '', onVerified }) {
+  function runPinModal({ mode, title, subtitle, targetName = '', onVerified, allowBiometric = true }) {
     const modal = document.getElementById('pin-lock-modal');
     const titleEl = document.getElementById('pin-modal-title');
     const subEl = document.getElementById('pin-modal-subtitle');
@@ -486,12 +487,24 @@ export function installProFeatures(app) {
     hintInp.value = localStorage.getItem(PIN_HINT_KEY) || '';
     forgotBtn.classList.toggle('hidden', mode !== 'verify' || !localStorage.getItem(PIN_HINT_KEY));
     bioBtn.style.opacity = mode === 'verify' ? '1' : '0.35';
+    bioBtn.classList.toggle('hidden', !allowBiometric);
     syncDots();
     modal.classList.remove('hidden');
 
     const tryBiometric = async () => {
-      if (mode !== 'verify') return;
+      if (mode !== 'verify' || !allowBiometric) return;
       try {
+        const native = window.Capacitor?.Plugins?.GRSYBiometrics;
+        if (window.Capacitor?.getPlatform?.() === 'ios') {
+          if (!native || localStorage.getItem(NATIVE_BIOMETRICS_KEY) !== 'enabled') {
+            app.showToast('Face ID / Touch ID için Ayarlar → Kilit ayarlarını kullanın');
+            return;
+          }
+          await native.authenticate();
+          modal.classList.add('hidden');
+          onVerified?.(targetName);
+          return;
+        }
         const credIdB64 = localStorage.getItem(WEBAUTHN_ID_KEY);
         if (!window.PublicKeyCredential || !navigator.credentials) {
           app.showToast('Bu ortamda Face ID kullanılamıyor, şifre girin');
@@ -549,6 +562,7 @@ export function installProFeatures(app) {
         }
         const hashed = await hashPin(digits);
         localStorage.setItem(PIN_HASH_KEY, hashed);
+        localStorage.removeItem(NATIVE_BIOMETRICS_KEY);
         const hintVal = hintInp.value.trim();
         if (hintVal) localStorage.setItem(PIN_HINT_KEY, hintVal);
         modal.classList.add('hidden');
@@ -631,7 +645,8 @@ export function installProFeatures(app) {
 
   app.openSecuritySettingsPopover = (anchorEl) => {
     const hasPin = app.hasMasterPin();
-    const hasBio = !!localStorage.getItem(WEBAUTHN_ID_KEY);
+    const ios = window.Capacitor?.getPlatform?.() === 'ios';
+    const hasBio = !!localStorage.getItem(ios ? NATIVE_BIOMETRICS_KEY : WEBAUTHN_ID_KEY);
     app.openAnchoredPopover(
       anchorEl,
       `
@@ -666,6 +681,7 @@ export function installProFeatures(app) {
           mode: 'verify',
           title: 'Mevcut Şifreyi Doğrula',
           subtitle: 'Değiştirmek için önce mevcut şifrenizi girin',
+          allowBiometric: false,
           onVerified: openCreate
         });
       } else {
@@ -675,6 +691,34 @@ export function installProFeatures(app) {
 
     document.getElementById('sec-enroll-bio').onclick = async () => {
       app.closePopover();
+      if (ios) {
+        const native = window.Capacitor?.Plugins?.GRSYBiometrics;
+        if (!native || !hasPin) {
+          app.showToast(native ? 'Önce kilit PIN’i oluşturun' : 'Biyometri bu iPad paketinde kullanılamıyor');
+          return;
+        }
+        if (hasBio) {
+          localStorage.removeItem(NATIVE_BIOMETRICS_KEY);
+          app.showToast('Biyometrik kilit kapatıldı');
+          return;
+        }
+        runPinModal({
+          mode: 'verify',
+          title: 'Kilit PIN’ini Doğrula',
+          subtitle: 'Face ID veya Touch ID’yi bağlamak için PIN’i girin.',
+          allowBiometric: false,
+          onVerified: async () => {
+            try {
+              await native.authenticate();
+              localStorage.setItem(NATIVE_BIOMETRICS_KEY, 'enabled');
+              app.showToast('Biyometrik kilit açıldı');
+            } catch {
+              app.showToast('Face ID veya Touch ID doğrulanamadı. PIN kullanılabilir.');
+            }
+          }
+        });
+        return;
+      }
       try {
         if (!window.PublicKeyCredential || !(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) {
           app.showToast('Face ID/Touch ID bu cihazda veya imzasız kurulumda kısıtlı olabilir');

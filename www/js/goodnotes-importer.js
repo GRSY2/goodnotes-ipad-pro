@@ -838,8 +838,10 @@ export async function importGoodnotesOrArchiveFiles(fileList, app, options = {})
           createdNotebooks.push(data);
         } else if (app.icloudBackup) {
           const res = await app.icloudBackup.restoreFromJsonString(text);
+          if (res.cancelled) return;
           await app.reloadLibraryData();
           app.renderLibrary();
+          app.icloudBackup.scheduleAutoMirror();
           app.showToast(`Yedekten ${res.notebooks} defter geri yüklendi`);
           return;
         }

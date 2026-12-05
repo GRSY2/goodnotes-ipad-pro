@@ -7,16 +7,9 @@ let pdfjsLibPromise = null;
 async function getPdfJs() {
   if (pdfjsLibPromise) return pdfjsLibPromise;
   pdfjsLibPromise = (async () => {
-    try {
-      const mod = await import('../vendor/pdf.min.js');
-      mod.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.js', import.meta.url).href;
-      return mod;
-    } catch {
-      const cdnBase = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build';
-      const mod = await import(`${cdnBase}/pdf.min.mjs`);
-      mod.GlobalWorkerOptions.workerSrc = `${cdnBase}/pdf.worker.min.mjs`;
-      return mod;
-    }
+    const mod = await import('../vendor/pdf.min.js');
+    mod.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.js', import.meta.url).href;
+    return mod;
   })();
   return pdfjsLibPromise;
 }
@@ -28,7 +21,17 @@ export async function importPdfFileToPages(file, onProgress) {
 export async function importPdfBytesToPages(dataBuffer, onProgress) {
   const pdfjs = await getPdfJs();
   const bytes = dataBuffer instanceof Uint8Array ? dataBuffer : new Uint8Array(dataBuffer);
-  const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+  const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false });
+  const canvas = document.createElement('canvas');
+  try {
+    return await renderPdfPages(await task.promise, canvas, onProgress);
+  } finally {
+    canvas.width = canvas.height = 0;
+    await task.destroy();
+  }
+}
+
+async function renderPdfPages(pdf, offCanvas, onProgress) {
   const total = pdf.numPages;
   const pages = [];
 
@@ -40,18 +43,18 @@ export async function importPdfBytesToPages(dataBuffer, onProgress) {
     const orientation = isLandscape ? 'landscape' : 'portrait';
     const targetDim = getPageDimensions(orientation);
 
-    const logicalScale = targetDim.width / rawVp.width;
-    const renderScale = logicalScale * 2;
-    const viewport = pdfPage.getViewport({ scale: renderScale });
+    const logicalScale = Math.min(targetDim.width / rawVp.width, targetDim.height / rawVp.height);
+    const viewport = pdfPage.getViewport({ scale: logicalScale });
+    const offsetX = (targetDim.width - viewport.width) / 2;
+    const offsetY = (targetDim.height - viewport.height) / 2;
 
-    const offCanvas = document.createElement('canvas');
-    offCanvas.width = Math.round(viewport.width);
-    offCanvas.height = Math.round(viewport.height);
+    offCanvas.width = targetDim.width * 2;
+    offCanvas.height = targetDim.height * 2;
     const ctx = offCanvas.getContext('2d');
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, offCanvas.width, offCanvas.height);
 
-    await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+    await pdfPage.render({ canvasContext: ctx, viewport, transform: [2, 0, 0, 2, offsetX * 2, offsetY * 2] }).promise;
     const dataUrl = offCanvas.toDataURL('image/jpeg', 0.88);
 
     // Extract selectable/searchable PDF text items
@@ -60,14 +63,14 @@ export async function importPdfBytesToPages(dataBuffer, onProgress) {
       const textContent = await pdfPage.getTextContent();
       for (const item of (textContent.items || [])) {
         if (!item.str || !item.str.trim()) continue;
-        const tx = item.transform[4] * logicalScale;
-        const ty = targetDim.height - item.transform[5] * logicalScale - (item.height || 12) * logicalScale;
+        const [tx, ty] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+        const height = Math.max(1, (item.height || 12) * logicalScale);
         pdfTextItems.push({
           str: item.str,
-          x: Math.round(tx),
-          y: Math.round(ty),
-          w: Math.max(20, Math.round((item.width || 40) * logicalScale)),
-          h: Math.max(12, Math.round((item.height || 14) * logicalScale))
+          x: tx + offsetX,
+          y: ty + offsetY - height,
+          w: Math.max(1, (item.width || 40) * logicalScale),
+          h: height
         });
       }
     } catch {
@@ -80,11 +83,11 @@ export async function importPdfBytesToPages(dataBuffer, onProgress) {
       const annotations = await pdfPage.getAnnotations();
       for (const ann of (annotations || [])) {
         if (ann.subtype === 'Widget' && ann.rect) {
-          const [x1, y1, x2, y2] = ann.rect;
-          const fx = Math.round(x1 * logicalScale);
-          const fy = Math.round(targetDim.height - y2 * logicalScale);
-          const fw = Math.max(20, Math.round((x2 - x1) * logicalScale));
-          const fh = Math.max(18, Math.round((y2 - y1) * logicalScale));
+          const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(ann.rect);
+          const fx = Math.min(x1, x2) + offsetX;
+          const fy = Math.min(y1, y2) + offsetY;
+          const fw = Math.max(18, Math.abs(x2 - x1));
+          const fh = Math.max(18, Math.abs(y2 - y1));
           pdfFormFields.push({
             id: uid('fld'),
             name: ann.fieldName || 'Alan',
@@ -123,6 +126,7 @@ export async function importPdfBytesToPages(dataBuffer, onProgress) {
       images: [],
       comments: []
     });
+    pdfPage.cleanup();
   }
 
   return pages;
@@ -369,93 +373,107 @@ function loadImage(src) {
   });
 }
 
-export async function exportNotebookToPdfBlob(notebook, onProgress, exportOpts = {}) {
-  const pageJpegs = [];
-  for (let i = 0; i < notebook.pages.length; i++) {
-    if (onProgress) onProgress(i + 1, notebook.pages.length);
-    const { canvas, width, height } = await renderFullPageToCanvas(notebook.pages[i], 2, exportOpts);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.90);
-    const base64 = dataUrl.split(',')[1];
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
-    pageJpegs.push({
-      bytes,
-      pixelW: canvas.width,
-      pixelH: canvas.height,
-      ptW: Math.round(width * 0.75),
-      ptH: Math.round(height * 0.75)
+
+let pdfLibPromise;
+function getPdfLib() {
+  if (!pdfLibPromise) {
+    pdfLibPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = new URL('../vendor/pdf-lib.min.js', import.meta.url).href;
+      script.onload = () => window.PDFLib ? resolve(window.PDFLib) : reject(new Error('PDF mod?l? y?klenemedi'));
+      script.onerror = () => reject(new Error('PDF mod?l? y?klenemedi'));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      pdfLibPromise = null;
+      throw error;
     });
   }
-
-  return buildPdfFromJpegs(pageJpegs);
+  return pdfLibPromise;
 }
 
-function buildPdfFromJpegs(pages) {
-  const chunks = [];
-  const offsets = [0];
-  let byteLength = 0;
-  const encoder = new TextEncoder();
+async function loadExportFonts(doc) {
+  const { default: fontkit } = await import('../vendor/fontkit.js');
+  doc.registerFontkit(fontkit);
+  return Promise.all(['latin', 'latin-ext'].map(async (subset) => {
+    const response = await fetch(new URL('../vendor/noto-sans-' + subset + '.woff', import.meta.url));
+    if (!response.ok) throw new Error('PDF yaz? tipi y?klenemedi');
+    const font = await doc.embedFont(await response.arrayBuffer(), { subset: true });
+    return { font, characters: new Set(font.getCharacterSet()) };
+  }));
+}
 
-  const pushStr = (str) => {
-    const arr = encoder.encode(str);
-    chunks.push(arr);
-    byteLength += arr.length;
-  };
-  const pushBytes = (arr) => {
-    chunks.push(arr);
-    byteLength += arr.length;
-  };
+function drawSearchableText(page, fonts, { text, x, y, size, maxWidth }) {
+  const runs = [];
+  for (const char of text.normalize('NFC')) {
+    const font = fonts.find((entry) => entry.characters.has(char.codePointAt(0)))?.font;
+    if (!font) continue;
+    const previous = runs[runs.length - 1];
+    if (previous?.font === font) previous.text += char;
+    else runs.push({ font, text: char });
+  }
+  const width = runs.reduce((sum, run) => sum + run.font.widthOfTextAtSize(run.text, size), 0);
+  const fittedSize = width > maxWidth ? size * maxWidth / width : size;
+  for (const run of runs) {
+    page.drawText(run.text, { x, y, size: fittedSize, font: run.font });
+    x += run.font.widthOfTextAtSize(run.text, fittedSize);
+  }
+}
 
-  pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
-
-  const pageObjIds = [];
-  let nextObjId = 3;
-
-  const pageEntries = pages.map((p) => {
-    const pageId = nextObjId++;
-    const imgId = nextObjId++;
-    const contentId = nextObjId++;
-    pageObjIds.push(pageId);
-    return { ...p, pageId, imgId, contentId };
+function jpegBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PDF sayfas? olu?turulamad?')), 'image/jpeg', 0.9);
   });
+}
 
-  offsets[1] = byteLength;
-  pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-
-  offsets[2] = byteLength;
-  const kidsRef = pageObjIds.map((id) => `${id} 0 R`).join(' ');
-  pushStr(`2 0 obj\n<< /Type /Pages /Kids [ ${kidsRef} ] /Count ${pages.length} >>\nendobj\n`);
-
-  for (const entry of pageEntries) {
-    const { pageId, imgId, contentId, bytes, pixelW, pixelH, ptW, ptH } = entry;
-    const contentStream = `q\n${ptW} 0 0 ${ptH} 0 0 cm\n/Im0 Do\nQ\n`;
-
-    offsets[pageId] = byteLength;
-    pushStr(
-      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${ptW} ${ptH}] ` +
-      `/Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`
-    );
-
-    offsets[imgId] = byteLength;
-    pushStr(
-      `${imgId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pixelW} /Height ${pixelH} ` +
-      `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n`
-    );
-    pushBytes(bytes);
-    pushStr('\nendstream\nendobj\n');
-
-    offsets[contentId] = byteLength;
-    pushStr(`${contentId} 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`);
+export async function exportNotebookToPdfBlob(notebook, onProgress, exportOpts = {}) {
+  const { PDFDocument, pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode } = await getPdfLib();
+  const doc = await PDFDocument.create();
+  let fonts;
+  const pointPerPixel = 0.75;
+  for (let i = 0; i < notebook.pages.length; i++) {
+    if (onProgress) onProgress(i + 1, notebook.pages.length);
+    const model = notebook.pages[i];
+    const { canvas, width, height } = await renderFullPageToCanvas(model, 2, exportOpts);
+    try {
+      const image = await doc.embedJpg(await (await jpegBlob(canvas)).arrayBuffer());
+      const pageWidth = width * pointPerPixel;
+      const pageHeight = height * pointPerPixel;
+      const page = doc.addPage([pageWidth, pageHeight]);
+      page.drawImage(image, { x: 0, y: 0, width: pageWidth, height: pageHeight });
+      const visibleLayers = new Set((model.layers || []).filter((layer) => layer.visible !== false).map((layer) => layer.id));
+      const runs = (model.pdfTextItems || []).map((item) => ({
+        text: item.str, x: item.x, y: item.y + item.h, size: item.h, width: item.w
+      }));
+      const ctx = canvas.getContext('2d');
+      for (const note of model.texts || []) {
+        if (!note.text || (exportOpts.visibleLayersOnly !== false && model.layers?.length && note.layerId && !visibleLayers.has(note.layerId))) continue;
+        const size = note.fontSize || 16;
+        const noteWidth = Math.max(1, (note.width || 240) - 20);
+        const lines = wrapCanvasText(ctx, note.text, noteWidth, size, note.fontFamily, note.fontWeight, note.fontStyle);
+        lines.forEach((text, line) => {
+          const lineWidth = ctx.measureText(text).width;
+          const offset = note.align === 'center' ? (noteWidth - lineWidth) / 2 : note.align === 'right' ? noteWidth - lineWidth : 0;
+          runs.push({ text, x: note.x + 10 + offset, y: note.y + 7 + size + line * size * 1.42, size, width: noteWidth });
+        });
+      }
+      if (runs.length) {
+        fonts ||= await loadExportFonts(doc);
+        page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible));
+        for (const run of runs) {
+          if (!run.text || ![run.x, run.y, run.size, run.width].every(Number.isFinite) || run.size <= 0 || run.width <= 0) continue;
+          drawSearchableText(page, fonts, {
+            text: run.text,
+            x: run.x * pointPerPixel,
+            y: pageHeight - run.y * pointPerPixel,
+            size: run.size * pointPerPixel,
+            maxWidth: run.width * pointPerPixel
+          });
+        }
+        page.pushOperators(popGraphicsState());
+      }
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   }
-
-  const xrefOffset = byteLength;
-  const totalObjs = nextObjId;
-  pushStr(`xref\n0 ${totalObjs}\n0000000000 65535 f \n`);
-  for (let i = 1; i < totalObjs; i++) {
-    pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
-  }
-  pushStr(`trailer\n<< /Size ${totalObjs} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
-
-  return new Blob(chunks, { type: 'application/pdf' });
+  return new Blob([await doc.save()], { type: 'application/pdf' });
 }

@@ -265,7 +265,7 @@ export function installWorkspaceExtras(app) {
       `
         <div class="hig-segmented-control" style="width:100%;margin-bottom:10px;">
           <button class="seg-btn ${activeTab === 'math' ? 'active' : ''}" data-ai-tab="math">Matematik & Grafik</button>
-          <button class="seg-btn ${activeTab === 'text' ? 'active' : ''}" data-ai-tab="text">Metin AI</button>
+          <button class="seg-btn ${activeTab === 'text' ? 'active' : ''}" data-ai-tab="text">Yerel Metin Araçları</button>
           <button class="seg-btn ${activeTab === 'diagram' ? 'active' : ''}" data-ai-tab="diagram">Diyagram</button>
         </div>
         <div id="ai-tab-body"></div>
@@ -342,12 +342,10 @@ export function installWorkspaceExtras(app) {
       body.innerHTML = `
         <textarea id="ai-txt-area" class="form-input" rows="4" placeholder="Metni buraya yazın veya sayfadaki bir metin kutusuna tıklayın...">${app.escapeHtml(seedText)}</textarea>
         <div class="option-grid-2" style="margin-bottom:8px;">
-          <button class="option-tile" data-ai-mode="summarize">Özetle</button>
-          <button class="option-tile" data-ai-mode="grammar">Yazım & Dilbilgisi</button>
-          <button class="option-tile" data-ai-mode="rewrite">Yeniden Yaz</button>
-          <button class="option-tile" data-ai-mode="shorten">Kısalt</button>
-          <button class="option-tile" data-ai-mode="expand">Genişlet</button>
-          <button class="option-tile" data-ai-mode="tone-academic">Akademik Ton</button>
+          <button class="option-tile" data-ai-mode="summarize">Örnek Cümleleri Çıkar</button>
+          <button class="option-tile" data-ai-mode="grammar">Basit Yazımı Düzelt</button>
+          <button class="option-tile" data-ai-mode="rewrite">Sözcükleri Değiştir</button>
+          <button class="option-tile" data-ai-mode="shorten">İlk Bölümü Al</button>
         </div>
         <button class="hig-btn-primary" id="btn-ai-insert-page" style="width:100%;font-size:13px;">Sayfaya Uygula / Ekle</button>
       `;
