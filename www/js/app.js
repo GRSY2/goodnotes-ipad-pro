@@ -1848,10 +1848,10 @@ class GoodNotesApp {
     }
   }
 
-  getPageCanvasDpr() {
+  getPageCanvasDpr(pageIndex = this.currentPageIndex) {
     const baseDpr = Math.min(window.devicePixelRatio || 2, 2.25);
-    const zoomBoost = Math.max(1, Math.min(this.zoomLevel, 2.2));
-    return Math.min(4.2, baseDpr * zoomBoost);
+    const limit = pageIndex === this.currentPageIndex ? 2.5 : 1.4;
+    return Math.min(limit, baseDpr * Math.max(1, this.zoomLevel));
   }
 
   scheduleCrispZoomRerender() {
@@ -2114,7 +2114,7 @@ class GoodNotesApp {
     if (!page || !view || view.hydrated) return;
 
     const dim = getPageDimensions(page.orientation);
-    const dpr = this.getPageCanvasDpr();
+    const dpr = this.getPageCanvasDpr(pageIndex);
     view.renderedDpr = dpr;
     view.hydrated = true;
 
@@ -2139,7 +2139,7 @@ class GoodNotesApp {
       } else {
         const img = new Image();
         img.onload = () => {
-          if (this.pdfBgCache.size > 18) {
+          if (this.pdfBgCache.size >= 8) {
             const oldestKey = this.pdfBgCache.keys().next().value;
             this.pdfBgCache.delete(oldestKey);
           }
@@ -2167,18 +2167,16 @@ class GoodNotesApp {
       this.hydrationRaf = null;
       if (!this.activeNotebook || !this.pageViews.length) return;
       const total = this.pageViews.length;
-      if (total > 10) {
-        for (let i = 0; i < total; i++) {
-          if (Math.abs(i - this.currentPageIndex) > 4 && this.pageViews[i].hydrated) {
-            this.dehydratePageView(i);
-          }
-        }
+      for (let i = 0; i < total; i++) {
+        if (Math.abs(i - this.currentPageIndex) > 4 && this.pageViews[i].hydrated) this.dehydratePageView(i);
       }
       const start = Math.max(0, this.currentPageIndex - 3);
       const end = Math.min(total - 1, this.currentPageIndex + 3);
-      const targetDpr = this.getPageCanvasDpr();
+      const notebook = this.activeNotebook;
       for (let i = start; i <= end; i++) {
+        if (this.activeNotebook !== notebook) return;
         const v = this.pageViews[i];
+        const targetDpr = this.getPageCanvasDpr(i);
         if (!v.hydrated || Math.abs((v.renderedDpr || 0) - targetDpr) > 0.15) {
           await this.renderSinglePageFull(i);
         }
@@ -2189,10 +2187,10 @@ class GoodNotesApp {
   async renderSinglePageFull(pageIndex) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
-    if (!page || !view) return;
+    if (!page || !view || (this.isDrawing && this.drawingPageIndex === pageIndex)) return;
 
     const dim = getPageDimensions(page.orientation);
-    const dpr = this.getPageCanvasDpr();
+    const dpr = this.getPageCanvasDpr(pageIndex);
     view.renderedDpr = dpr;
     view.hydrated = true;
 
@@ -2202,10 +2200,7 @@ class GoodNotesApp {
 
     const targetW = Math.round(dim.width * dpr);
     const targetH = Math.round(dim.height * dpr);
-    const activeStrokeSameDim = this.isDrawing && this.drawingPageIndex === pageIndex && view.inkCanvas.width === targetW;
-    const canvases = activeStrokeSameDim
-      ? [view.paperCanvas, view.hlCanvas]
-      : [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas];
+    const canvases = [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas];
     for (const c of canvases) {
       if (c.width !== targetW) c.width = targetW;
       if (c.height !== targetH) c.height = targetH;
@@ -2220,26 +2215,22 @@ class GoodNotesApp {
       let img = this.pdfBgCache.get(page.id + bgSrc.length);
       if (!img) {
         img = new Image();
-        img.src = bgSrc;
-        await new Promise((r) => { img.onload = r; img.onerror = r; });
-        if (this.pdfBgCache.size > 18) {
-          const oldestKey = this.pdfBgCache.keys().next().value;
-          this.pdfBgCache.delete(oldestKey);
+        await new Promise((r) => { img.onload = r; img.onerror = r; img.src = bgSrc; });
+        if (img.naturalWidth) {
+          if (this.pdfBgCache.size >= 8) this.pdfBgCache.delete(this.pdfBgCache.keys().next().value);
+          this.pdfBgCache.set(page.id + bgSrc.length, img);
         }
-        this.pdfBgCache.set(page.id + bgSrc.length, img);
       }
-      if (!view.hydrated) return;
+      if (!view.hydrated || view !== this.pageViews[pageIndex] || view.renderedDpr !== dpr) return;
       pctx.fillStyle = '#FFFFFF';
       pctx.fillRect(0, 0, dim.width, dim.height);
-      pctx.drawImage(img, 0, 0, dim.width, dim.height);
+      if (img.naturalWidth) pctx.drawImage(img, 0, 0, dim.width, dim.height);
     } else {
       renderPaperTemplate(pctx, dim.width, dim.height, page.template);
     }
 
-    if (!activeStrokeSameDim) {
-      this.redrawPageInk(pageIndex);
-      this.renderPageDomOverlays(pageIndex);
-    }
+    this.redrawPageInk(pageIndex);
+    this.renderPageDomOverlays(pageIndex);
   }
 
   updateAllPageSizesOnZoom() {
