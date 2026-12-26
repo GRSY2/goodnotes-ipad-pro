@@ -138,7 +138,7 @@ class GoodNotesApp {
     this.penType = 'fountain'; // fountain | ball | brush | pencil
     this.penLineStyle = 'solid'; // solid | dashed | dotted
     this.unlockedIds = new Set();
-    this.scribbleToErase = true;
+    this.scribbleToErase = localStorage.getItem('grsy_scribble_erase_v1') === '1';
     this.holdToShape = true;
 
     this.eraserType = 'precision'; // precision | standard | stroke
@@ -2901,10 +2901,7 @@ class GoodNotesApp {
       if (e.touches.length < 2) {
         const st = this.pinchState;
         this.pinchState = null;
-        if (!st.moved && (Date.now() - st.startedAt) < 300) {
-          if (st.maxFingers === 2) this.undo();
-          else if (st.maxFingers >= 3) this.redo();
-        } else {
+        if (st.moved) {
           this.scheduleCrispZoomRerender();
         }
       }
@@ -3597,7 +3594,10 @@ class GoodNotesApp {
         document.getElementById('stab-lbl').textContent = `${Math.round(this.penStabilization * 100)}%`;
       };
       document.getElementById('chk-zoom-scale-ink').onchange = (e) => { this.zoomScaleInk = e.target.checked; };
-      document.getElementById('chk-scribble-erase').onchange = (e) => { this.scribbleToErase = e.target.checked; };
+      document.getElementById('chk-scribble-erase').onchange = (e) => {
+        this.scribbleToErase = e.target.checked;
+        localStorage.setItem('grsy_scribble_erase_v1', this.scribbleToErase ? '1' : '0');
+      };
       document.getElementById('chk-hold-shape').onchange = (e) => { this.holdToShape = e.target.checked; };
     } else if (tool === 'eraser') {
       this.openAnchoredPopover(
@@ -4767,10 +4767,6 @@ class GoodNotesApp {
             if (this.gestureMaxFingers === 1 && rec?.pt) {
               // Single finger tap on Study Tape reveals/hides it!
               this.tryToggleTapeAt(pageIndex, rec.pt.x, rec.pt.y);
-            } else if (this.gestureMaxFingers === 2) {
-              this.undo();
-            } else if (this.gestureMaxFingers === 3) {
-              this.redo();
             }
           }
         }

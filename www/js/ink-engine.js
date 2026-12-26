@@ -254,9 +254,9 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
 // ==================== SCRIBBLE-TO-ERASE (KARALAYINCA SİL) ENGINE ====================
 
-// Detects if a drawn stroke is a back-and-forth scratch-out / scribble gesture
+// Detects if a drawn stroke is a deliberate heavy back-and-forth scratch-out / scribble gesture
 export function detectScribbleGesture(points, zoomLevel = 1) {
-  if (!points || points.length < 18) return null;
+  if (!points || points.length < 24) return null;
   const invZ = 1 / Math.max(1, zoomLevel);
   const minStep = 6.5 * invZ;
 
@@ -280,13 +280,13 @@ export function detectScribbleGesture(points, zoomLevel = 1) {
     }
   }
 
-  if (clean.length < 7) return null;
+  if (clean.length < 10) return null;
   const w = maxX - minX;
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
-  if (diag < 15 * invZ) return null;
+  if (diag < 18 * invZ) return null;
 
-  // Count sharp back-and-forth direction reversals (> 108 degrees turn)
+  // Count sharp back-and-forth direction reversals (> ~128 degrees turn)
   let reversals = 0;
   let distSinceLastReversal = 999;
 
@@ -302,7 +302,7 @@ export function detectScribbleGesture(points, zoomLevel = 1) {
 
     if (len1 > 0 && len2 > 0) {
       const cosAngle = (vx1 * vx2 + vy1 * vy2) / (len1 * len2);
-      if (cosAngle < -0.32 && distSinceLastReversal >= 10.5 * invZ) {
+      if (cosAngle < -0.62 && distSinceLastReversal >= 10.5 * invZ) {
         reversals++;
         distSinceLastReversal = 0;
       }
@@ -310,9 +310,12 @@ export function detectScribbleGesture(points, zoomLevel = 1) {
   }
 
   const density = pathLen / Math.max(diag, 18 * invZ);
+  const netDisp = Math.hypot(clean[clean.length - 1].x - clean[0].x, clean[clean.length - 1].y - clean[0].y);
+  const overlapRatio = pathLen > 0 ? netDisp / pathLen : 1;
   const pad = 12 * invZ;
 
-  if ((reversals >= 3 && density >= 1.95) || (reversals >= 4 && density >= 1.65)) {
+  // Require dense overlapping back-and-forth oscillation so fast handwriting never triggers erase
+  if (overlapRatio < 0.35 && ((reversals >= 5 && density >= 3.0) || (reversals >= 6 && density >= 2.5))) {
     return {
       cleanPoints: clean,
       invZ,
