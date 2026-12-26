@@ -32,6 +32,7 @@ import {
   exportNotebookToPdfBlob
 } from './pdf-service.js';
 import { AudioNoteRecorder, formatDuration } from './audio-recorder.js';
+import { beautifySingleStroke, beautifyWordCluster } from './ai-math-engine.js';
 import { installWorkspaceExtras } from './workspace-extras.js';
 import { ICloudBackupService } from './icloud-backup.js';
 import { installProFeatures } from './pro-features.js';
@@ -142,6 +143,11 @@ class GoodNotesApp {
     this.penPressureSensitivity = Number(localStorage.getItem('grsy_pen_pressure_v1') ?? 0.5);
     this.penTipFlatness = Number(localStorage.getItem('grsy_pen_flatness_v1') ?? 0);
     this.penStabilization = Number(localStorage.getItem('grsy_pen_stab_v1') ?? 0);
+    this.neatHandwriting = localStorage.getItem('grsy_neat_handwriting_v1') === '1';
+    this.neatStrength = localStorage.getItem('grsy_neat_strength_v1') || 'balanced';
+    this.neatLineAlign = localStorage.getItem('grsy_neat_line_align_v1') !== '0';
+    this.neatWordQueue = { pageIndex: -1, strokeIds: [], bounds: null, lastAt: 0 };
+    this.neatWordTimer = null;
     this.unlockedIds = new Set();
     this.scribbleToErase = localStorage.getItem('grsy_scribble_erase_v1') === '1';
     this.holdToShape = true;
@@ -3315,6 +3321,7 @@ class GoodNotesApp {
   }
 
   undo() {
+    this.cancelNeatWordQueue();
     const idx = this.currentPageIndex;
     const page = this.getPage(idx);
     if (!page) return;
@@ -3341,6 +3348,7 @@ class GoodNotesApp {
   }
 
   redo() {
+    this.cancelNeatWordQueue();
     const idx = this.currentPageIndex;
     const page = this.getPage(idx);
     if (!page) return;
@@ -3880,6 +3888,23 @@ class GoodNotesApp {
       };
       this.tbRight.appendChild(lsBtn);
     }
+
+    if (tool === 'pen') {
+      const neatBtn = document.createElement('button');
+      neatBtn.className = `tb-mini-pill ${this.neatHandwriting ? 'active' : ''}`;
+      neatBtn.title = 'Akıllı El Yazısı: Kendi el yazınızı koruyarak titreme ve satır eğimini yumuşakça düzeltir';
+      neatBtn.textContent = '✦ Akıllı Yazı';
+      neatBtn.onclick = () => {
+        this.neatHandwriting = !this.neatHandwriting;
+        localStorage.setItem('grsy_neat_handwriting_v1', this.neatHandwriting ? '1' : '0');
+        if (!this.neatHandwriting) this.cancelNeatWordQueue();
+        this.renderContextualRightGroup();
+        this.showToast(this.neatHandwriting
+          ? '✦ Akıllı El Yazısı açıldı (el yazınız korunarak düzeltilir)'
+          : 'Akıllı El Yazısı kapatıldı');
+      };
+      this.tbRight.appendChild(neatBtn);
+    }
   }
 
   getActiveColor() {
@@ -3949,6 +3974,21 @@ class GoodNotesApp {
             <span>Çizgi Stabilizasyonu: <strong id="stab-lbl">${Math.round(stabVal * 100)}%</strong></span>
             <input type="range" id="rng-stab" min="0" max="1" step="0.05" value="${stabVal}" style="width:110px;" />
           </label>
+          <label class="toggle-row">
+            <span>✦ Akıllı El Yazısı (Yazımı Güzelleştir)</span>
+            <input type="checkbox" id="chk-neat-hw" ${this.neatHandwriting ? 'checked' : ''} />
+          </label>
+          ${this.neatHandwriting ? `
+            <div class="option-grid-3" style="margin:2px 0 6px;">
+              <button class="option-tile ${this.neatStrength === 'light' ? 'active' : ''}" data-ns="light">Hafif</button>
+              <button class="option-tile ${this.neatStrength === 'balanced' ? 'active' : ''}" data-ns="balanced">Dengeli</button>
+              <button class="option-tile ${this.neatStrength === 'strong' ? 'active' : ''}" data-ns="strong">Güçlü</button>
+            </div>
+            <label class="toggle-row">
+              <span>Satır Çizgisine Yumuşak Hizala</span>
+              <input type="checkbox" id="chk-neat-line" ${this.neatLineAlign ? 'checked' : ''} />
+            </label>
+          ` : ''}
           <label class="toggle-row">
             <span>Büyütünce Kalemi İncelt</span>
             <input type="checkbox" id="chk-zoom-scale-ink" ${this.zoomScaleInk ? 'checked' : ''} />
@@ -4031,6 +4071,27 @@ class GoodNotesApp {
         localStorage.setItem('grsy_pen_stab_v1', String(this.penStabilization));
         document.getElementById('stab-lbl').textContent = `${Math.round(this.penStabilization * 100)}%`;
       };
+      document.getElementById('chk-neat-hw').onchange = (e) => {
+        this.neatHandwriting = e.target.checked;
+        localStorage.setItem('grsy_neat_handwriting_v1', this.neatHandwriting ? '1' : '0');
+        if (!this.neatHandwriting) this.cancelNeatWordQueue();
+        this.renderContextualRightGroup();
+        this.openToolSettingsPopover('pen', anchorEl);
+      };
+      this.popoverContent.querySelectorAll('[data-ns]').forEach((b) => {
+        b.onclick = () => {
+          this.neatStrength = b.dataset.ns;
+          localStorage.setItem('grsy_neat_strength_v1', this.neatStrength);
+          this.openToolSettingsPopover('pen', anchorEl);
+        };
+      });
+      const neatLineChk = document.getElementById('chk-neat-line');
+      if (neatLineChk) {
+        neatLineChk.onchange = (e) => {
+          this.neatLineAlign = e.target.checked;
+          localStorage.setItem('grsy_neat_line_align_v1', this.neatLineAlign ? '1' : '0');
+        };
+      }
       document.getElementById('chk-zoom-scale-ink').onchange = (e) => {
         this.zoomScaleInk = e.target.checked;
         localStorage.setItem('grsy_zoom_scale_ink_v1', this.zoomScaleInk ? '1' : '0');
@@ -5173,6 +5234,7 @@ class GoodNotesApp {
           if (!rulerRes.snapped) {
             nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0);
           } else {
+            this.currentStroke.usedRuler = true;
             const badge = document.getElementById('ruler-angle-badge');
             if (badge && rulerRes.cmValue !== null) badge.textContent = `${Math.round(this.ruler.angleDeg)}° • ${rulerRes.cmValue} cm`;
           }
@@ -5317,16 +5379,114 @@ class GoodNotesApp {
           }
         }
 
-        const committedStroke = this.currentStroke;
+        let committedStroke = this.currentStroke;
+        const canNeat = this.neatHandwriting && this.activeTool === 'pen' && committedStroke.tool === 'pen' && !committedStroke.usedRuler;
+        if (canNeat) {
+          committedStroke = beautifySingleStroke(committedStroke, { strength: this.neatStrength });
+        }
         page.strokes.push(committedStroke);
         this.currentStroke = null;
         this.commitStrokeIncremental(pageIndex, committedStroke);
+        if (canNeat) this.queueStrokeForNeatWord(pageIndex, committedStroke);
         this.scheduleSave();
       }
     };
 
     ic.addEventListener('pointerup', finishPointer);
     ic.addEventListener('pointercancel', finishPointer);
+  }
+
+  cancelNeatWordQueue() {
+    clearTimeout(this.neatWordTimer);
+    this.neatWordTimer = null;
+    this.neatWordQueue = { pageIndex: -1, strokeIds: [], bounds: null, lastAt: 0 };
+  }
+
+  queueStrokeForNeatWord(pageIndex, stroke) {
+    if (!this.neatHandwriting || !stroke?.points?.length) return;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of stroke.points) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const h = maxY - minY;
+    const w = maxX - minX;
+    // Skip large drawings/diagrams so only handwriting clusters are aligned
+    if (h > 95 || w > 360) return;
+
+    const now = Date.now();
+    const q = this.neatWordQueue;
+    const sameCluster =
+      q.pageIndex === pageIndex &&
+      q.strokeIds.length > 0 &&
+      q.bounds &&
+      (now - q.lastAt) < 1900 &&
+      minX <= q.bounds.maxX + 54 &&
+      maxX >= q.bounds.minX - 54 &&
+      Math.abs(((minY + maxY) * 0.5) - ((q.bounds.minY + q.bounds.maxY) * 0.5)) <= 44;
+
+    if (!sameCluster && q.strokeIds.length > 0) {
+      this.flushNeatWordCluster();
+    }
+
+    const cur = this.neatWordQueue;
+    if (cur.strokeIds.length === 0) {
+      cur.pageIndex = pageIndex;
+      cur.bounds = { minX, maxX, minY, maxY };
+    } else {
+      cur.bounds.minX = Math.min(cur.bounds.minX, minX);
+      cur.bounds.maxX = Math.max(cur.bounds.maxX, maxX);
+      cur.bounds.minY = Math.min(cur.bounds.minY, minY);
+      cur.bounds.maxY = Math.max(cur.bounds.maxY, maxY);
+    }
+    cur.strokeIds.push(stroke.id);
+    cur.lastAt = now;
+
+    clearTimeout(this.neatWordTimer);
+    this.neatWordTimer = setTimeout(() => this.flushNeatWordCluster(), 650);
+  }
+
+  flushNeatWordCluster() {
+    clearTimeout(this.neatWordTimer);
+    this.neatWordTimer = null;
+    const q = this.neatWordQueue;
+    if (!this.neatHandwriting || q.pageIndex < 0 || q.strokeIds.length === 0) {
+      this.neatWordQueue = { pageIndex: -1, strokeIds: [], bounds: null, lastAt: 0 };
+      return;
+    }
+    if (this.isDrawing || this.pinchState) {
+      this.neatWordTimer = setTimeout(() => this.flushNeatWordCluster(), 260);
+      return;
+    }
+
+    const pageIndex = q.pageIndex;
+    const idSet = new Set(q.strokeIds);
+    this.neatWordQueue = { pageIndex: -1, strokeIds: [], bounds: null, lastAt: 0 };
+
+    const page = this.getPage(pageIndex);
+    if (!page || !page.strokes?.length) return;
+
+    const cluster = page.strokes.filter((s) => idSet.has(s.id));
+    if (!cluster.length) return;
+
+    const dim = getPageDimensions(page.orientation);
+    const res = beautifyWordCluster(cluster, {
+      strength: this.neatStrength,
+      alignToLines: this.neatLineAlign,
+      template: page.template,
+      pageHeight: dim.height
+    });
+
+    if (!res.changed) return;
+
+    // Push a deep undo snapshot so 1 tap of Undo reverts word alignment if desired
+    this.pushUndoSnapshot(pageIndex, true);
+    const byId = new Map(res.strokes.map((s) => [s.id, s]));
+    page.strokes = page.strokes.map((s) => byId.get(s.id) || s);
+    this.redrawPageInk(pageIndex);
+    this.scheduleSave();
   }
 
   tryScribbleErase(pageIndex, page) {
@@ -6008,10 +6168,15 @@ class GoodNotesApp {
       const page = this.getPage(idx);
       if (page && this.currentStroke) {
         if (this.tryScribbleErase(idx, page)) return;
-        const committedStroke = this.currentStroke;
+        let committedStroke = this.currentStroke;
+        const canNeat = this.neatHandwriting && this.activeTool === 'pen' && committedStroke.tool === 'pen';
+        if (canNeat) {
+          committedStroke = beautifySingleStroke(committedStroke, { strength: this.neatStrength });
+        }
         page.strokes.push(committedStroke);
         this.currentStroke = null;
         this.commitStrokeIncremental(idx, committedStroke);
+        if (canNeat) this.queueStrokeForNeatWord(idx, committedStroke);
         this.scheduleSave();
       }
     };

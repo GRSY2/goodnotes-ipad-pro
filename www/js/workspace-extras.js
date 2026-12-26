@@ -957,12 +957,16 @@ export function installWorkspaceExtras(app) {
     if (act === 'restyle') {
       app.pushUndoSnapshot(idx, true);
       const selectedList = page.strokes.filter((s) => app.selection.strokes.has(s.id));
-      const restyled = restyleHandwritingStrokes(selectedList);
+      const restyled = restyleHandwritingStrokes(selectedList, {
+        strength: app.neatStrength || 'balanced',
+        alignToLines: app.neatLineAlign !== false,
+        template: page.template
+      });
       const mapById = new Map(restyled.map((s) => [s.id, s]));
       page.strokes = page.strokes.map((s) => mapById.get(s.id) || s);
       app.redrawPageInk(idx);
       app.scheduleSave();
-      app.showToast('✨ El yazısı stili düzenlendi');
+      app.showToast('✨ El yazısı güzelleştirildi');
       return true;
     }
 
