@@ -5,9 +5,9 @@ export const PAPER_THEMES = {
     id: 'white',
     name: 'Beyaz',
     bg: '#FFFFFF',
-    line: '#D8E2EE',
-    accent: '#94A3B8',
-    text: '#64748B'
+    line: '#D4D4D8',
+    accent: '#A1A1AA',
+    text: '#71717A'
   }
 };
 
@@ -79,22 +79,27 @@ export function renderPaperTemplate(ctx, width, height, templateId = 'squared') 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  ctx.strokeStyle = '#DCE5F2';
-  ctx.fillStyle = '#94A3B8';
-  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = '#D4D4D8';
+  ctx.fillStyle = '#71717A';
+  ctx.lineWidth = 0.72;
 
   switch (cleanId) {
     case 'blank':
       break;
 
     case 'squared': {
-      const step = 28;
+      // Goodnotes-style crisp 5mm notebook grid (~32 squares across A4 width)
+      const step = 24;
+      const startX = Math.floor((width % step) / 2);
+      const startY = Math.floor((height % step) / 2);
       ctx.beginPath();
-      for (let x = step; x < width; x += step) {
+      for (let x = startX; x <= width; x += step) {
+        if (x <= 0 || x >= width) continue;
         ctx.moveTo(x + 0.5, 0);
         ctx.lineTo(x + 0.5, height);
       }
-      for (let y = step; y < height; y += step) {
+      for (let y = startY; y <= height; y += step) {
+        if (y <= 0 || y >= height) continue;
         ctx.moveTo(0, y + 0.5);
         ctx.lineTo(width, y + 0.5);
       }
@@ -103,24 +108,28 @@ export function renderPaperTemplate(ctx, width, height, templateId = 'squared') 
     }
 
     case 'ruled': {
-      const topStart = 56;
-      const step = 34;
+      const topStart = 52;
+      const step = 30;
+      ctx.lineWidth = 0.8;
       ctx.beginPath();
-      for (let y = topStart; y < height - 32; y += step) {
-        ctx.moveTo(28, y + 0.5);
-        ctx.lineTo(width - 28, y + 0.5);
+      for (let y = topStart; y < height - 28; y += step) {
+        ctx.moveTo(24, y + 0.5);
+        ctx.lineTo(width - 24, y + 0.5);
       }
       ctx.stroke();
       break;
     }
 
     case 'dotted': {
-      const step = 28;
-      ctx.fillStyle = '#B8C4D4';
-      for (let y = 32; y < height - 24; y += step) {
-        for (let x = 32; x < width - 24; x += step) {
+      const step = 24;
+      const startX = Math.floor((width % step) / 2) || step;
+      const startY = Math.floor((height % step) / 2) || step;
+      ctx.fillStyle = '#C4C4CC';
+      for (let y = startY; y < height - 8; y += step) {
+        for (let x = startX; x < width - 8; x += step) {
+          if (x <= 8 || y <= 8) continue;
           ctx.beginPath();
-          ctx.arc(x, y, 1.45, 0, Math.PI * 2);
+          ctx.arc(x, y, 1.15, 0, Math.PI * 2);
           ctx.fill();
         }
       }

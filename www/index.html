@@ -532,12 +532,21 @@
         <!-- Yukarıdan Aşağıya / Yatay / Çift Sayfa Yığını -->
         <div class="pages-stack" id="pages-stack"></div>
 
-        <!-- Aşağı Çekerek Yeni Sayfa Oluşturma Alanı -->
+        <!-- Goodnotes Tarzı Aşağı Çekerek Yeni Sayfa Oluşturma Alanı -->
         <div class="pull-new-page-zone" id="pull-new-page-zone">
-          <div id="pull-new-page-label">↓ Yeni sayfa oluşturmak için çekmeye devam edin</div>
+          <div class="pull-page-badge" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="12" y1="12" x2="12" y2="18"/>
+              <line x1="9" y1="15" x2="15" y2="15"/>
+            </svg>
+          </div>
+          <div id="pull-new-page-label">Yeni sayfa için aşağı çekin</div>
           <div class="pull-progress-track">
             <div class="pull-progress-fill" id="pull-progress-fill"></div>
           </div>
+          <div class="pull-ghost-page" id="pull-ghost-page"></div>
         </div>
 
         <!-- Sanal Milimetrik & Döndürülebilir Cetvel -->

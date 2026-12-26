@@ -17,32 +17,44 @@ function hash2d(x, y) {
   return s - Math.floor(s);
 }
 
-// Smoothly stamp variable-width circular dabs along quadratic spline so strokes look silky & organic
+// Smoothly stamp variable-width circular dabs along quadratic spline so strokes stay razor-sharp even at 6x zoom
 function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
-  if (pts.length === 1) {
-    const r = Math.max(0.08, widthFn(pts[0], pts[0], 0, 1) * 0.5);
-    ctx.beginPath();
-    ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
-    ctx.fill();
+  const n = pts.length;
+  if (n === 1) {
+    const r = Math.max(0.12, widthFn(pts[0], pts[0], 0, 1, 0, 0) * 0.5);
+    if (pointCallback) {
+      pointCallback(ctx, pts[0].x, pts[0].y, r);
+    } else {
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
     return;
   }
 
-  let prevMid = pts[0];
-  let prevW = widthFn(pts[0], pts[1], 0, pts.length);
+  // Precompute cumulative arc-length so tip sharpness & taper are speed-independent
+  const cumDist = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    cumDist[i] = cumDist[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  }
+  const totalDist = cumDist[n - 1];
 
-  for (let i = 1; i < pts.length; i++) {
+  let prevMid = pts[0];
+  let prevW = widthFn(pts[0], pts[1], 0, n, 0, totalDist);
+
+  for (let i = 1; i < n; i++) {
     const p0 = pts[i - 1];
     const p1 = pts[i];
-    const curMid = i < pts.length - 1
+    const curMid = i < n - 1
       ? { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 }
       : p1;
 
-    const targetW = widthFn(p0, p1, i, pts.length);
+    const targetW = widthFn(p0, p1, i, n, cumDist[i], totalDist);
     // Smooth width transitions so thickness never jumps abruptly
-    const curW = prevW * 0.58 + targetW * 0.42;
+    const curW = prevW * 0.64 + targetW * 0.36;
 
     const chord = Math.hypot(curMid.x - prevMid.x, curMid.y - prevMid.y);
-    const stepPx = Math.max(0.18, Math.min(curW, prevW) * 0.24);
+    const stepPx = Math.max(0.08, Math.min(curW, prevW) * 0.16);
     const steps = Math.max(1, Math.ceil(chord / stepPx));
 
     for (let s = 0; s <= steps; s++) {
@@ -52,7 +64,7 @@ function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
       const x = mt * mt * prevMid.x + 2 * mt * t * p0.x + t * t * curMid.x;
       const y = mt * mt * prevMid.y + 2 * mt * t * p0.y + t * t * curMid.y;
       const w = prevW + (curW - prevW) * t;
-      const r = Math.max(0.08, w * 0.5);
+      const r = Math.max(0.1, w * 0.5);
 
       if (pointCallback) {
         pointCallback(ctx, x, y, r);
@@ -68,7 +80,7 @@ function renderVariableWidthSpline(ctx, pts, widthFn, pointCallback = null) {
   }
 }
 
-// Render a single stroke with authentic real-world pen physics
+// Render a single stroke with authentic Goodnotes-style real-world pen physics
 export function drawStroke(ctx, stroke, highlightTimeMs = null) {
   const pts = stroke.points;
   if (!pts || pts.length === 0) return;
@@ -101,12 +113,12 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
     return;
   }
 
-  const baseSize = stroke.size || 3;
+  const baseSize = stroke.size || 1.7;
   const penType = stroke.penType || 'fountain';
 
   // 1b. DASHED / DOTTED PEN MODES: Smooth crisp dashed or dotted curve strokes
   if (stroke.lineStyle === 'dashed' || stroke.lineStyle === 'dotted') {
-    ctx.globalAlpha = 0.96 * playbackFactor;
+    ctx.globalAlpha = 0.98 * playbackFactor;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
     ctx.lineWidth = baseSize;
@@ -116,7 +128,7 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
 
     if (pts.length === 1) {
       ctx.beginPath();
-      ctx.arc(pts[0].x, pts[0].y, Math.max(0.3, baseSize * 0.5), 0, Math.PI * 2);
+      ctx.arc(pts[0].x, pts[0].y, Math.max(0.25, baseSize * 0.5), 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       return;
@@ -136,18 +148,18 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
     return;
   }
 
-  // 2. BALLPOINT PEN (Tükenmez Kalem): Strictly uniform crisp bilyalı uç, slightly matte ink density
+  // 2. BALLPOINT PEN (Tükenmez Kalem): Strictly uniform crisp round stroke, zero pressure variation
   if (penType === 'ball') {
-    ctx.globalAlpha = 0.94 * playbackFactor;
+    ctx.globalAlpha = 1.0 * playbackFactor;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
-    ctx.lineWidth = baseSize * 0.88;
+    ctx.lineWidth = baseSize;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
     if (pts.length === 1) {
       ctx.beginPath();
-      ctx.arc(pts[0].x, pts[0].y, baseSize * 0.44, 0, Math.PI * 2);
+      ctx.arc(pts[0].x, pts[0].y, baseSize * 0.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       return;
@@ -167,63 +179,97 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
     return;
   }
 
-  // 3. FOUNTAIN PEN (Dolma Kalem): 38° Chisel Calligraphy Nib + Velocity Ink Flow + Pressure Spread
+  // 3. FOUNTAIN PEN (Dolma Kalem): Goodnotes 6 style — Tip Sharpness (50%), Pressure Sensitivity (50%), Tip Flatness (0% = Round -> 100% = Flat)
   if (penType === 'fountain') {
     ctx.globalAlpha = 1.0 * playbackFactor;
     ctx.fillStyle = stroke.color;
-    const nibAngle = -0.66; // ~ -38 degrees classic fountain nib angle
+    const tipSharpness = Math.max(0, Math.min(1, stroke.tipSharpness ?? 0.5));
+    const pressureSens = Math.max(0, Math.min(1, stroke.pressureSensitivity ?? 0.5));
+    const tipFlatness = Math.max(0, Math.min(1, stroke.tipFlatness ?? 0));
+    const nibAngle = -0.66; // ~ -38 deg calligraphy angle when tipFlatness > 0
 
-    renderVariableWidthSpline(ctx, pts, (p0, p1, idx, total) => {
+    renderVariableWidthSpline(ctx, pts, (p0, p1, idx, total, distAt, totalDist) => {
       const dx = p1.x - p0.x;
       const dy = p1.y - p0.y;
       const dist = Math.hypot(dx, dy);
-      const moveAngle = Math.atan2(dy, dx);
 
-      // Chisel nib physics: strokes perpendicular to nib are wide, strokes parallel are thin hairlines!
-      const nibFactor = 0.30 + 1.18 * Math.abs(Math.sin(moveAngle - nibAngle));
-      const normDist = dist / Math.max(0.35, baseSize * 0.33);
-      const velocityFactor = Math.max(0.72, Math.min(1.22, 1.18 - normDist * 0.016));
-      const pressure = p1.p ?? 0.5;
-      const pressureFactor = 0.65 + pressure * 0.85;
-      const entryPool = idx <= 1 ? 1.08 : 1.0;
-
-      return Math.max(0.12, baseSize * nibFactor * velocityFactor * pressureFactor * entryPool);
-    });
-
-    ctx.restore();
-    return;
-  }
-
-  // 4. BRUSH PEN (Fırça Kalem): Dramatic Thick-to-Thin Swell + Pointed Flick Taper at Entry/Exit
-  if (penType === 'brush') {
-    ctx.globalAlpha = 0.97 * playbackFactor;
-    ctx.fillStyle = stroke.color;
-
-    renderVariableWidthSpline(ctx, pts, (p0, p1, idx, total) => {
-      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-      const normDist = dist / Math.max(0.35, baseSize * 0.33);
-      const pressure = p1.p ?? 0.5;
-
-      const speedSwell = Math.max(0.24, Math.min(2.05, 1.88 - normDist * 0.055));
-      const pressureSwell = 0.35 + Math.pow(pressure, 1.25) * 1.95;
-
-      let taper = 1.0;
-      if (total > 4) {
-        if (idx < 3) taper = 0.35 + (idx / 3) * 0.65;
-        const remain = total - 1 - idx;
-        if (remain < 5) taper = Math.min(taper, 0.14 + (remain / 5) * 0.86);
+      // Tip Flatness: 0 = completely round (Yuvarlak), 1 = angled flat chisel nib (Düz)
+      let nibFactor = 1.0;
+      if (tipFlatness > 0.01 && dist > 0.01) {
+        const moveAngle = Math.atan2(dy, dx);
+        const chisel = 0.36 + 0.88 * Math.abs(Math.sin(moveAngle - nibAngle));
+        nibFactor = 1 + (chisel - 1) * tipFlatness;
       }
 
-      return Math.max(0.12, baseSize * 1.25 * speedSwell * pressureSwell * taper);
+      // Pressure Sensitivity: centered cleanly around 0.5 normal writing pressure
+      const pressure = p1.p ?? 0.5;
+      const pressureFactor = Math.max(0.32, 1 + (pressure - 0.5) * (1.2 * pressureSens));
+
+      // Subtle velocity flow scaled by tip sharpness (fast flicks thin cleanly, slow turns hold ink)
+      const normDist = dist / Math.max(0.4, baseSize * 0.55);
+      const speedDelta = Math.max(-0.18, Math.min(0.08, 0.06 - normDist * 0.016));
+      const velocityFactor = 1 + speedDelta * (0.4 + tipSharpness * 0.9);
+
+      // Arc-length entry & exit tip sharpness taper (natural fountain lift-off)
+      let taper = 1.0;
+      if (tipSharpness > 0.01 && totalDist > baseSize * 1.4) {
+        const entryLen = Math.min(totalDist * 0.24, baseSize * (0.9 + tipSharpness * 2.2));
+        const exitLen = Math.min(totalDist * 0.34, baseSize * (1.3 + tipSharpness * 3.2));
+        if (distAt < entryLen) {
+          const u = distAt / entryLen;
+          const ease = 1 - (1 - u) * (1 - u);
+          const minStart = 1 - tipSharpness * 0.44;
+          taper = Math.min(taper, minStart + (1 - minStart) * ease);
+        }
+        const distFromEnd = totalDist - distAt;
+        if (distFromEnd < exitLen) {
+          const u = distFromEnd / exitLen;
+          const ease = 1 - (1 - u) * (1 - u);
+          const minEnd = 1 - tipSharpness * 0.68;
+          taper = Math.min(taper, minEnd + (1 - minEnd) * ease);
+        }
+      }
+
+      return Math.max(0.18, baseSize * nibFactor * pressureFactor * velocityFactor * taper);
     });
 
     ctx.restore();
     return;
   }
 
-  // 5. GRAPHITE PENCIL (Kurşun Kalem): Paper-tooth micro-grain stipple texture + layered shading
+  // 4. BRUSH PEN (Fırça Kalem): Expressive Pressure Swell + Arc-Length Pointed Entry/Exit Taper
+  if (penType === 'brush') {
+    ctx.globalAlpha = 0.98 * playbackFactor;
+    ctx.fillStyle = stroke.color;
+    const pressureSens = Math.max(0, Math.min(1, stroke.pressureSensitivity ?? 0.7));
+
+    renderVariableWidthSpline(ctx, pts, (p0, p1, idx, total, distAt, totalDist) => {
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const normDist = dist / Math.max(0.4, baseSize * 0.5);
+      const pressure = p1.p ?? 0.5;
+
+      const speedSwell = Math.max(0.45, Math.min(1.55, 1.38 - normDist * 0.04));
+      const pressureSwell = Math.max(0.28, 0.55 + Math.pow(pressure, 1.15) * (0.9 + pressureSens * 1.15));
+
+      let taper = 1.0;
+      if (totalDist > baseSize * 1.5) {
+        const entryLen = Math.min(totalDist * 0.25, baseSize * 3.0);
+        const exitLen = Math.min(totalDist * 0.35, baseSize * 4.2);
+        if (distAt < entryLen) taper = Math.min(taper, 0.32 + 0.68 * (distAt / entryLen));
+        const rem = totalDist - distAt;
+        if (rem < exitLen) taper = Math.min(taper, 0.14 + 0.86 * (rem / exitLen));
+      }
+
+      return Math.max(0.16, baseSize * 1.15 * speedSwell * pressureSwell * taper);
+    });
+
+    ctx.restore();
+    return;
+  }
+
+  // 5. GRAPHITE PENCIL (Kurşun Kalem): Paper-tooth micro-grain stipple texture + tilt shading
   if (penType === 'pencil') {
-    const baseAlpha = 0.52 * playbackFactor;
+    const baseAlpha = 0.56 * playbackFactor;
     ctx.fillStyle = stroke.color;
 
     renderVariableWidthSpline(
@@ -232,12 +278,11 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
       (p0, p1) => {
         const pressure = p1.p ?? 0.5;
         const tilt = Math.max(0, Math.min(1, p1.tilt || 0));
-        return Math.max(0.18, baseSize * (0.78 + pressure * 0.65) * (1 + 1.5 * tilt ** 2));
+        return Math.max(0.2, baseSize * (0.78 + pressure * 0.62) * (1 + 1.45 * tilt ** 2));
       },
       (c, x, y, r) => {
-        // Deterministic paper grain scatter around core
         const n1 = hash2d(Math.round(x * 2), Math.round(y * 2));
-        if (n1 < 0.18) return; // natural paper tooth gaps
+        if (n1 < 0.18) return;
         c.globalAlpha = baseAlpha * (0.45 + n1 * 0.55);
         c.beginPath();
         c.arc(x + (n1 - 0.5) * r * 0.55, y + (hash2d(y, x) - 0.5) * r * 0.55, r * 0.72, 0, Math.PI * 2);

@@ -1788,10 +1788,10 @@ export function installProFeatures(app) {
   // FEATURE 5: FAVORITE PEN CASE (KALEM KUTUSU) & DASHED/DOTTED MODES
   // --------------------------------------------------------------------------
   const DEFAULT_PRESETS = [
-    { id: 'pre-fountain-black', name: 'Siyah Dolma', tool: 'pen', penType: 'fountain', lineStyle: 'solid', color: '#000000', size: 2.2 },
-    { id: 'pre-ball-blue', name: 'Mavi Tükenmez', tool: 'pen', penType: 'ball', lineStyle: 'solid', color: '#007AFF', size: 2.0 },
-    { id: 'pre-dash-red', name: 'Kırmızı Kesikli', tool: 'pen', penType: 'ball', lineStyle: 'dashed', color: '#FF3B30', size: 2.4 },
-    { id: 'pre-brush-green', name: 'Yeşil Fırça', tool: 'pen', penType: 'brush', lineStyle: 'solid', color: '#34C759', size: 4.0 }
+    { id: 'pre-fountain-black', name: 'Siyah Dolma', tool: 'pen', penType: 'fountain', lineStyle: 'solid', color: '#000000', size: 1.7 },
+    { id: 'pre-ball-blue', name: 'Mavi Tükenmez', tool: 'pen', penType: 'ball', lineStyle: 'solid', color: '#007AFF', size: 1.7 },
+    { id: 'pre-dash-red', name: 'Kırmızı Kesikli', tool: 'pen', penType: 'ball', lineStyle: 'dashed', color: '#FF3B30', size: 2.0 },
+    { id: 'pre-brush-green', name: 'Yeşil Fırça', tool: 'pen', penType: 'brush', lineStyle: 'solid', color: '#34C759', size: 3.2 }
   ];
 
   function loadPenPresets() {

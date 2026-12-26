@@ -127,8 +127,9 @@ class GoodNotesApp {
     this.pageViews = [];
     this.hydratedPageViews = new Set();
     this.zoomLevel = 1.0;
-    this.zoomScaleInk = true; // Scales pen/eraser inversely when zoomed in so micro-notes stay tiny on zoom-out
+    this.zoomScaleInk = localStorage.getItem('grsy_zoom_scale_ink_v1') === '1'; // Default OFF: fixed paper-scale thickness when zoomed (Goodnotes behavior)
     this.crispZoomTimer = null;
+    this.zoomSpringRaf = null;
     this.pinchState = null;
     this.readOnly = false; // Full-screen Reading / Focus Mode
 
@@ -137,6 +138,10 @@ class GoodNotesApp {
     this.previousTool = 'pen';
     this.penType = 'fountain'; // fountain | ball | brush | pencil
     this.penLineStyle = 'solid'; // solid | dashed | dotted
+    this.penTipSharpness = Number(localStorage.getItem('grsy_pen_sharpness_v1') ?? 0.5);
+    this.penPressureSensitivity = Number(localStorage.getItem('grsy_pen_pressure_v1') ?? 0.5);
+    this.penTipFlatness = Number(localStorage.getItem('grsy_pen_flatness_v1') ?? 0);
+    this.penStabilization = Number(localStorage.getItem('grsy_pen_stab_v1') ?? 0);
     this.unlockedIds = new Set();
     this.scribbleToErase = localStorage.getItem('grsy_scribble_erase_v1') === '1';
     this.holdToShape = true;
@@ -171,7 +176,7 @@ class GoodNotesApp {
     this.hlColors = ['#FACC15', '#4ADE80', '#F472B6'];
     this.activeHlColorIdx = 0;
 
-    this.penSizes = [2.2, 4.0, 7.2];
+    this.penSizes = [1.7, 3.0, 5.4];
     this.activePenSizeIdx = 0;
     this.hlSizes = [14, 22, 32];
     this.activeHlSizeIdx = 1;
@@ -312,6 +317,7 @@ class GoodNotesApp {
     this.pullZone = document.getElementById('pull-new-page-zone');
     this.pullLabel = document.getElementById('pull-new-page-label');
     this.pullFill = document.getElementById('pull-progress-fill');
+    this.pullGhost = document.getElementById('pull-ghost-page');
 
     this.lassoPill = document.getElementById('lasso-action-pill');
     this.zoomTargetBox = document.getElementById('zoom-target-box');
@@ -1856,66 +1862,136 @@ class GoodNotesApp {
     this.flashScrollPagePill();
   }
 
+  getFitPageZoom(pageIndex = this.currentPageIndex) {
+    if (!this.activeNotebook) return 1.0;
+    const page = this.activeNotebook.pages[pageIndex] || this.activeNotebook.pages[0];
+    const dim = getPageDimensions(page?.orientation || 'portrait');
+    const vpW = this.viewport?.clientWidth || window.innerWidth;
+    const availW = Math.max(300, vpW - 16);
+    return Math.min(1.65, Math.max(0.45, availW / dim.width));
+  }
+
   fitPageZoom() {
     if (!this.activeNotebook) return;
-    const first = this.activeNotebook.pages[0];
-    const dim = getPageDimensions(first?.orientation || 'portrait');
-    const availW = Math.max(320, window.innerWidth - 48);
-    this.zoomLevel = Math.min(1.12, Math.max(0.55, availW / dim.width));
+    if (this.zoomSpringRaf != null) {
+      cancelAnimationFrame(this.zoomSpringRaf);
+      this.zoomSpringRaf = null;
+    }
+    this.zoomLevel = this.getFitPageZoom();
     this.updateZoomBadge();
   }
 
   updateZoomBadge() {
     const badge = document.getElementById('btn-zoom-badge');
     if (badge) {
-      badge.textContent = `${Math.round(this.zoomLevel * 100)}%`;
-      badge.classList.toggle('active', Math.abs(this.zoomLevel - 1.0) > 0.06);
+      const fitZoom = this.getFitPageZoom();
+      const relPct = Math.round((this.zoomLevel / Math.max(0.1, fitZoom)) * 100);
+      badge.textContent = `${relPct}%`;
+      badge.classList.toggle('active', Math.abs(relPct - 100) > 5);
     }
   }
 
   getPageCanvasDpr(pageIndex = this.currentPageIndex) {
-    const baseDpr = Math.min(window.devicePixelRatio || 2, 2.25);
-    const limit = pageIndex === this.currentPageIndex ? 2.5 : 1.4;
-    return Math.min(limit, baseDpr * Math.max(1, this.zoomLevel));
+    const baseDpr = Math.min(window.devicePixelRatio || 2, 2.0);
+    // Keep base full-page canvases memory-light; high-zoom vector sharpness is rendered by updateCrispZoomTileForCurrentPage
+    return pageIndex === this.currentPageIndex ? baseDpr : Math.min(1.3, baseDpr);
   }
 
-  scheduleCrispZoomRerender() {
+  scheduleCrispZoomRerender(delayMs = 70) {
     clearTimeout(this.crispZoomTimer);
     this.crispZoomTimer = setTimeout(() => {
       if (!this.activeNotebook || !this.pageViews.length) return;
       this.scheduleViewportHydration();
-    }, 110);
+      this.updateCrispZoomTileForCurrentPage();
+    }, delayMs);
   }
 
-  applyFocalZoom(nextZoom, focalClientX, focalClientY, immediateCrisp = false) {
+  applyFocalZoom(nextZoom, focalClientX, focalClientY, immediateCrisp = false, allowElasticUnderflow = false) {
     if (!this.activeNotebook || !this.viewport) return;
-    const clamped = Math.min(5.0, Math.max(0.5, nextZoom));
-    if (Math.abs(clamped - this.zoomLevel) < 0.002) return;
+    if (this.zoomSpringRaf != null && !immediateCrisp) {
+      cancelAnimationFrame(this.zoomSpringRaf);
+      this.zoomSpringRaf = null;
+    }
+    const fitZoom = this.getFitPageZoom();
+    const minZoom = allowElasticUnderflow ? fitZoom * 0.72 : fitZoom;
+    const maxZoom = Math.max(6.0, fitZoom * 5.5);
+    const clamped = Math.min(maxZoom, Math.max(minZoom, nextZoom));
+    if (Math.abs(clamped - this.zoomLevel) < 0.0015) return;
 
     const vp = this.viewport;
     const vpRect = vp.getBoundingClientRect();
     const relX = (typeof focalClientX === 'number') ? (focalClientX - vpRect.left) : (vpRect.width * 0.5);
     const relY = (typeof focalClientY === 'number') ? (focalClientY - vpRect.top) : (vpRect.height * 0.5);
+    const targetClientX = vpRect.left + relX;
+    const targetClientY = vpRect.top + relY;
 
     const prevZoom = this.zoomLevel;
+    const focusView = this.pageViews[this.currentPageIndex];
+    const prevPageRect = focusView ? focusView.wrapper.getBoundingClientRect() : null;
+    const pageRelX = prevPageRect ? (targetClientX - prevPageRect.left) / prevZoom : null;
+    const pageRelY = prevPageRect ? (targetClientY - prevPageRect.top) / prevZoom : null;
+
     const ratio = clamped / prevZoom;
     const contentX = vp.scrollLeft + relX;
     const contentY = vp.scrollTop + relY;
+
+    // Hide zoom tiles while actively pinching so scaling stays 120fps with zero clipped edges
+    if (!immediateCrisp) this.clearAllZoomTiles();
 
     this.zoomLevel = clamped;
     this.updateAllPageSizesOnZoom();
     this.updateZoomBadge();
 
-    vp.scrollLeft = Math.max(0, contentX * ratio - relX);
-    vp.scrollTop = Math.max(0, contentY * ratio - relY);
+    if (focusView && pageRelX !== null && pageRelY !== null) {
+      const nextPageRect = focusView.wrapper.getBoundingClientRect();
+      const focalNowX = nextPageRect.left + pageRelX * clamped;
+      const focalNowY = nextPageRect.top + pageRelY * clamped;
+      vp.scrollLeft = Math.max(0, vp.scrollLeft + (focalNowX - targetClientX));
+      vp.scrollTop = Math.max(0, vp.scrollTop + (focalNowY - targetClientY));
+    } else {
+      vp.scrollLeft = Math.max(0, contentX * ratio - relX);
+      vp.scrollTop = Math.max(0, contentY * ratio - relY);
+    }
 
     if (immediateCrisp) {
       clearTimeout(this.crispZoomTimer);
       this.renderSinglePageFull(this.currentPageIndex);
       this.scheduleViewportHydration();
+      this.updateCrispZoomTileForCurrentPage();
     } else {
-      this.scheduleCrispZoomRerender();
+      this.scheduleCrispZoomRerender(65);
     }
+  }
+
+  // Smooth Goodnotes-style elastic spring-back when user pinches smaller than fit-width and releases
+  animateZoomBackToFit(focalClientX, focalClientY) {
+    if (!this.activeNotebook || !this.viewport) return;
+    if (this.zoomSpringRaf != null) cancelAnimationFrame(this.zoomSpringRaf);
+    const startZoom = this.zoomLevel;
+    const targetZoom = this.getFitPageZoom();
+    if (Math.abs(targetZoom - startZoom) < 0.004) {
+      this.applyFocalZoom(targetZoom, focalClientX, focalClientY, true, false);
+      return;
+    }
+    const startTime = performance.now();
+    const duration = 210;
+    const step = (now) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const z = startZoom + (targetZoom - startZoom) * ease;
+      this.zoomSpringRaf = null;
+      this.applyFocalZoom(z, focalClientX, focalClientY, false, true);
+      if (t < 1) {
+        this.zoomSpringRaf = requestAnimationFrame(step);
+      } else {
+        this.zoomLevel = targetZoom;
+        this.updateAllPageSizesOnZoom();
+        this.updateZoomBadge();
+        this.viewport.scrollLeft = 0;
+        this.scheduleCrispZoomRerender(25);
+      }
+    };
+    this.zoomSpringRaf = requestAnimationFrame(step);
   }
 
   renderTabsBar() {
@@ -1989,12 +2065,12 @@ class GoodNotesApp {
     const isBm = !!page?.bookmarked;
     this.navBookmarkBtn.classList.toggle('active', isBm);
     this.navBookmarkIcon.setAttribute('fill', isBm ? 'currentColor' : 'none');
-    this.scrollPagePill.textContent = `Sayfa ${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
+    this.scrollPagePill.textContent = `${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
   }
 
   flashScrollPagePill() {
     if (!this.activeNotebook) return;
-    this.scrollPagePill.textContent = `Sayfa ${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
+    this.scrollPagePill.textContent = `${this.currentPageIndex + 1} / ${this.activeNotebook.pages.length}`;
     this.scrollPagePill.classList.add('visible');
     clearTimeout(this.scrollPillTimer);
     this.scrollPillTimer = setTimeout(() => {
@@ -2089,10 +2165,21 @@ class GoodNotesApp {
       canvas.style.width = canvas.style.height = '100%';
       view[name] = canvas;
     }
+    const zoomDetailCanvas = document.createElement('canvas');
+    zoomDetailCanvas.className = 'page-layer zoom-detail-canvas hidden';
+    zoomDetailCanvas.width = zoomDetailCanvas.height = 1;
+    view.zoomDetailCanvas = zoomDetailCanvas;
+
+    const zoomInterCanvas = document.createElement('canvas');
+    zoomInterCanvas.className = 'page-layer zoom-inter-canvas hidden';
+    zoomInterCanvas.width = zoomInterCanvas.height = 1;
+    view.zoomInterCanvas = zoomInterCanvas;
+    view.zoomTile = null;
+
     view.domOverlay = document.createElement('div');
     view.domOverlay.className = 'page-layer';
     view.domOverlay.style.zIndex = '12';
-    view.interCanvas.before(view.paperCanvas, view.hlCanvas, view.inkCanvas, view.domOverlay);
+    view.interCanvas.before(view.paperCanvas, view.hlCanvas, view.inkCanvas, view.zoomDetailCanvas, view.domOverlay, view.zoomInterCanvas);
   }
 
   dehydratePageView(pageIndex) {
@@ -2102,20 +2189,212 @@ class GoodNotesApp {
     if (this.isDrawing && this.drawingPageIndex === pageIndex) return;
     if (this.selection && this.selectionPageIndex === pageIndex) return;
 
-    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
-      c.width = 1;
-      c.height = 1;
+    for (const c of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.zoomDetailCanvas, view.zoomInterCanvas, view.interCanvas]) {
+      if (c) { c.width = 1; c.height = 1; }
     }
-    for (const name of ['paperCanvas', 'hlCanvas', 'inkCanvas', 'domOverlay']) {
-      view[name].remove();
-      view[name] = null;
+    for (const name of ['paperCanvas', 'hlCanvas', 'inkCanvas', 'zoomDetailCanvas', 'zoomInterCanvas', 'domOverlay']) {
+      if (view[name]) {
+        view[name].remove();
+        view[name] = null;
+      }
     }
+    view.zoomTile = null;
     view.hydrated = false;
     this.hydratedPageViews.delete(view);
     view.pendingPaperImage = null;
     view.playbackThresholds = null;
     view.renderedDpr = 0;
     view.interDirtyRect = null;
+  }
+
+  clearZoomTile(view) {
+    if (!view || !view.zoomTile) return;
+    view.zoomTile = null;
+    view.interDirtyRect = null;
+    if (view.zoomDetailCanvas) {
+      view.zoomDetailCanvas.classList.add('hidden');
+      view.zoomDetailCanvas.width = 1;
+      view.zoomDetailCanvas.height = 1;
+    }
+    if (view.zoomInterCanvas) {
+      view.zoomInterCanvas.classList.add('hidden');
+      view.zoomInterCanvas.width = 1;
+      view.zoomInterCanvas.height = 1;
+    }
+    if (view.hydrated && view.interCanvas) {
+      const page = this.getPage(view.pageIndex);
+      const dim = getPageDimensions(page?.orientation || 'portrait');
+      const dpr = view.renderedDpr || 2;
+      const tw = Math.round(dim.width * dpr);
+      const th = Math.round(dim.height * dpr);
+      if (view.interCanvas.width !== tw) view.interCanvas.width = tw;
+      if (view.interCanvas.height !== th) view.interCanvas.height = th;
+    }
+  }
+
+  clearAllZoomTiles() {
+    for (const view of this.hydratedPageViews) {
+      if (view.zoomTile) this.clearZoomTile(view);
+    }
+  }
+
+  strokeIntersectsRect(stroke, rect) {
+    const pts = stroke?.points;
+    if (!pts || !pts.length) return false;
+    const pad = Math.max(12, (stroke.size || 3) * 3);
+    const minX = rect.ox - pad, maxX = rect.ox + rect.tw + pad;
+    const minY = rect.oy - pad, maxY = rect.oy + rect.th + pad;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY) return true;
+    }
+    return false;
+  }
+
+  // Renders the visible zoomed viewport slice at true native Retina (devicePixelRatio * zoomLevel) sharpness — zero blur even at 6x zoom!
+  updateCrispZoomTileForCurrentPage() {
+    if (!this.activeNotebook || !this.viewport || this.pinchState || this.isDrawing) return;
+    const idx = this.currentPageIndex;
+    const view = this.pageViews[idx];
+    const page = this.getPage(idx);
+    if (!view || !page || !view.hydrated || !view.zoomDetailCanvas || !view.zoomInterCanvas) return;
+
+    // Clear stale tiles on non-current pages so GPU memory stays minimal
+    for (const other of this.hydratedPageViews) {
+      if (other !== view && other.zoomTile) this.clearZoomTile(other);
+    }
+
+    const fitZoom = this.getFitPageZoom(idx);
+    const zoomThreshold = Math.max(1.22, fitZoom * 1.15);
+    if (this.zoomLevel <= zoomThreshold) {
+      this.clearZoomTile(view);
+      return;
+    }
+
+    const dim = getPageDimensions(page.orientation);
+    const vpRect = this.viewport.getBoundingClientRect();
+    const wrRect = view.wrapper.getBoundingClientRect();
+    if (!wrRect.width || !wrRect.height) return;
+
+    const visL = Math.max(0, (vpRect.left - wrRect.left) / this.zoomLevel);
+    const visT = Math.max(0, (vpRect.top - wrRect.top) / this.zoomLevel);
+    const visR = Math.min(dim.width, (vpRect.right - wrRect.left) / this.zoomLevel);
+    const visB = Math.min(dim.height, (vpRect.bottom - wrRect.top) / this.zoomLevel);
+    if (visR - visL < 6 || visB - visT < 6) return;
+
+    // Add 30% pan buffer around visible viewport so gentle scrolling stays crisp immediately
+    const padX = (visR - visL) * 0.30;
+    const padY = (visB - visT) * 0.30;
+    const ox = Math.max(0, Math.floor(visL - padX));
+    const oy = Math.max(0, Math.floor(visT - padY));
+    const ex = Math.min(dim.width, Math.ceil(visR + padX));
+    const ey = Math.min(dim.height, Math.ceil(visB + padY));
+    const tw = Math.max(1, ex - ox);
+    const th = Math.max(1, ey - oy);
+
+    const deviceDpr = Math.min(window.devicePixelRatio || 2, 2.5);
+    const desiredDpr = deviceDpr * this.zoomLevel;
+    // Stay safely under iPad WebKit canvas dimension/pixel budget while delivering full Retina sharpness up to 6x zoom
+    const maxBySide = 3400 / Math.max(tw, th);
+    const maxByArea = Math.sqrt(9500000 / (tw * th));
+    const tileDpr = Math.max(view.renderedDpr || 2, Math.min(desiredDpr, maxBySide, maxByArea));
+
+    const prev = view.zoomTile;
+    if (
+      prev &&
+      Math.abs(prev.dpr - tileDpr) < 0.25 &&
+      visL >= prev.ox + 4 && visR <= prev.ox + prev.tw - 4 &&
+      visT >= prev.oy + 4 && visB <= prev.oy + prev.th - 4
+    ) {
+      return;
+    }
+
+    const pxW = Math.max(1, Math.round(tw * tileDpr));
+    const pxH = Math.max(1, Math.round(th * tileDpr));
+    const leftPct = `${(ox / dim.width) * 100}%`;
+    const topPct = `${(oy / dim.height) * 100}%`;
+    const widthPct = `${(tw / dim.width) * 100}%`;
+    const heightPct = `${(th / dim.height) * 100}%`;
+
+    for (const c of [view.zoomDetailCanvas, view.zoomInterCanvas]) {
+      c.style.left = leftPct;
+      c.style.top = topPct;
+      c.style.width = widthPct;
+      c.style.height = heightPct;
+      if (c.width !== pxW) c.width = pxW;
+      if (c.height !== pxH) c.height = pxH;
+      c.classList.remove('hidden');
+    }
+
+    // Release base interCanvas backing memory while crisp zoomInterCanvas handles live drawing
+    if (view.interCanvas.width !== 1 || view.interCanvas.height !== 1) {
+      view.interCanvas.width = 1;
+      view.interCanvas.height = 1;
+    }
+
+    view.zoomTile = { ox, oy, tw, th, dpr: tileDpr, zoom: this.zoomLevel };
+    view.interDirtyRect = null;
+    this.paintZoomDetailTile(idx);
+  }
+
+  paintZoomDetailTile(pageIndex) {
+    const page = this.getPage(pageIndex);
+    const view = this.pageViews[pageIndex];
+    const tile = view?.zoomTile;
+    if (!page || !view || !tile || !view.zoomDetailCanvas) return;
+
+    const dim = getPageDimensions(page.orientation);
+    const ctx = view.zoomDetailCanvas.getContext('2d');
+    ctx.setTransform(tile.dpr, 0, 0, tile.dpr, -tile.ox * tile.dpr, -tile.oy * tile.dpr);
+    ctx.clearRect(tile.ox, tile.oy, tile.tw, tile.th);
+
+    // 1. Crisp paper template or PDF/custom background
+    const source = page.pdfBgDataUrl || page.customTemplateDataUrl;
+    if (!source) {
+      renderPaperTemplate(ctx, dim.width, dim.height, page.template);
+    } else {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(tile.ox, tile.oy, tile.tw, tile.th);
+      const image = this.pdfBgCache.get(source);
+      if (image && image.complete && image.naturalWidth) {
+        ctx.drawImage(image, 0, 0, dim.width, dim.height);
+      }
+    }
+
+    const canSee = (layerId) => !this.isItemLayerVisible || this.isItemLayerVisible(page, layerId);
+
+    // 2. Under-ink highlighters
+    for (const s of (page.strokes || [])) {
+      if (s.tool !== 'highlighter' || s.overInk) continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, tile)) continue;
+      drawStroke(ctx, s, this.playbackHighlightMs);
+    }
+
+    // 3. Pen strokes
+    for (const s of (page.strokes || [])) {
+      if (s.tool === 'highlighter') continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, tile)) continue;
+      drawStroke(ctx, s, this.playbackHighlightMs);
+    }
+
+    // 4. Geometric shapes
+    for (const sh of (page.shapes || [])) {
+      if (!canSee(sh.layerId)) continue;
+      drawShape(ctx, sh);
+    }
+
+    // 5. Over-ink highlighters
+    for (const s of (page.strokes || [])) {
+      if (s.tool !== 'highlighter' || !s.overInk) continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, tile)) continue;
+      drawStroke(ctx, s, this.playbackHighlightMs);
+    }
+
+    // 6. Study tapes
+    for (const tp of (page.tapes || [])) {
+      if (!canSee(tp.layerId)) continue;
+      drawTape(ctx, tp);
+    }
   }
 
   scheduleViewportHydration() {
@@ -2163,7 +2442,10 @@ class GoodNotesApp {
 
     const targetW = Math.round(dim.width * dpr);
     const targetH = Math.round(dim.height * dpr);
-    for (const canvas of [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas]) {
+    const baseCanvases = view.zoomTile
+      ? [view.paperCanvas, view.hlCanvas, view.inkCanvas]
+      : [view.paperCanvas, view.hlCanvas, view.inkCanvas, view.interCanvas];
+    for (const canvas of baseCanvases) {
       if (canvas.width !== targetW) canvas.width = targetW;
       if (canvas.height !== targetH) canvas.height = targetH;
     }
@@ -2171,6 +2453,9 @@ class GoodNotesApp {
     this.renderPagePaper(page, view, dim);
     this.redrawPageInk(pageIndex);
     this.renderPageDomOverlays(pageIndex);
+    if (pageIndex === this.currentPageIndex && !this.pinchState) {
+      this.updateCrispZoomTileForCurrentPage();
+    }
   }
 
   renderPagePaper(page, view, dim) {
@@ -2205,6 +2490,7 @@ class GoodNotesApp {
     image.addEventListener('load', () => {
       if (!view.hydrated || view.pendingPaperImage !== image || view !== this.pageViews[view.pageIndex]) return;
       this.renderPagePaper(page, view, getPageDimensions(page.orientation));
+      if (view.zoomTile) this.paintZoomDetailTile(view.pageIndex);
       if (this.zoomWindowOpen && view.pageIndex === this.currentPageIndex) this.renderZoomWindowCanvas();
     }, { once: true });
   }
@@ -2264,13 +2550,14 @@ class GoodNotesApp {
       drawTape(ictx, tp);
     }
 
+    if (view.zoomTile) this.paintZoomDetailTile(pageIndex);
     this.redrawPageInteraction(pageIndex);
     if (this.zoomWindowOpen && pageIndex === this.currentPageIndex) {
       this.renderZoomWindowCanvas();
     }
   }
 
-  // O(1) incremental draw on pen/shape lift — avoids re-rendering all historical strokes on rapid writing
+  // O(1) incremental draw on pen/shape lift — updates both full-page canvas and active Retina zoom tile with zero flicker
   commitStrokeIncremental(pageIndex, stroke) {
     const page = this.getPage(pageIndex);
     const view = this.pageViews[pageIndex];
@@ -2291,6 +2578,23 @@ class GoodNotesApp {
         if (page.tapes?.length) {
           for (const tp of page.tapes) {
             if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(ictx, tp);
+          }
+        }
+      }
+
+      if (view.zoomTile && view.zoomDetailCanvas) {
+        if (stroke.tool === 'highlighter' && !stroke.overInk) {
+          // Under-ink highlighter sits below ink, so repaint the crisp tile cleanly
+          this.paintZoomDetailTile(pageIndex);
+        } else {
+          const tile = view.zoomTile;
+          const zctx = view.zoomDetailCanvas.getContext('2d');
+          zctx.setTransform(tile.dpr, 0, 0, tile.dpr, -tile.ox * tile.dpr, -tile.oy * tile.dpr);
+          drawStroke(zctx, stroke, this.playbackHighlightMs);
+          if (page.tapes?.length) {
+            for (const tp of page.tapes) {
+              if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(zctx, tp);
+            }
           }
         }
       }
@@ -2315,6 +2619,17 @@ class GoodNotesApp {
       if (page.tapes?.length) {
         for (const tp of page.tapes) {
           if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(ictx, tp);
+        }
+      }
+      if (view.zoomTile && view.zoomDetailCanvas) {
+        const tile = view.zoomTile;
+        const zctx = view.zoomDetailCanvas.getContext('2d');
+        zctx.setTransform(tile.dpr, 0, 0, tile.dpr, -tile.ox * tile.dpr, -tile.oy * tile.dpr);
+        drawShape(zctx, shape);
+        if (page.tapes?.length) {
+          for (const tp of page.tapes) {
+            if (!this.isItemLayerVisible || this.isItemLayerVisible(page, tp.layerId)) drawTape(zctx, tp);
+          }
         }
       }
     }
@@ -2346,9 +2661,16 @@ class GoodNotesApp {
     view.interactionFrame = null;
     view.refreshZoomPreview = false;
     const dim = getPageDimensions(page.orientation);
-    const dpr = view.renderedDpr || (view.interCanvas.width / dim.width) || 2;
-    const ctx = view.interCanvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const tile = view.zoomTile;
+    let ctx;
+    if (tile && view.zoomInterCanvas) {
+      ctx = view.zoomInterCanvas.getContext('2d');
+      ctx.setTransform(tile.dpr, 0, 0, tile.dpr, -tile.ox * tile.dpr, -tile.oy * tile.dpr);
+    } else {
+      const dpr = view.renderedDpr || (view.interCanvas.width / dim.width) || 2;
+      ctx = view.interCanvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
 
     const hasOverlay = !!(
       (this.currentTape && this.drawingPageIndex === pageIndex) ||
@@ -2360,6 +2682,8 @@ class GoodNotesApp {
     if (view.interDirtyRect && !hasOverlay) {
       const r = view.interDirtyRect;
       ctx.clearRect(r.x, r.y, r.w, r.h);
+    } else if (tile) {
+      ctx.clearRect(tile.ox, tile.oy, tile.tw, tile.th);
     } else {
       ctx.clearRect(0, 0, dim.width, dim.height);
     }
@@ -2687,14 +3011,18 @@ class GoodNotesApp {
     this.pullFill.style.width = `${pct}%`;
 
     if (pct >= 100) {
-      this.pullZone.classList.add('ready');
-      this.pullLabel.textContent = 'Bırakınca yeni sayfa eklenecek';
+      this.pullZone.classList.add('ready', 'pulling');
+      this.pullLabel.textContent = 'Bırakarak Sayfa Ekle';
+      if (this.pullGhost) this.pullGhost.style.height = '110px';
     } else if (pct > 5) {
       this.pullZone.classList.remove('ready');
-      this.pullLabel.textContent = `↓ Yeni sayfa için çekmeye devam edin (%${pct})`;
+      this.pullZone.classList.add('pulling');
+      this.pullLabel.textContent = 'Bırakarak Sayfa Ekle';
+      if (this.pullGhost) this.pullGhost.style.height = `${Math.round((pct / 100) * 105)}px`;
     } else {
-      this.pullZone.classList.remove('ready');
-      this.pullLabel.textContent = '↓ Yeni sayfa oluşturmak için çekmeye devam edin';
+      this.pullZone.classList.remove('ready', 'pulling');
+      this.pullLabel.textContent = 'Yeni sayfa için aşağı çekin';
+      if (this.pullGhost) this.pullGhost.style.height = '0px';
     }
   }
 
@@ -2790,6 +3118,20 @@ class GoodNotesApp {
           this.attachZoomTargetToCurrentPage();
           if (this.zoomWindowOpen) this.renderZoomWindowCanvas();
         }
+        // Recenter high-DPI Retina zoom tile smoothly when user scrolls past its buffered edge
+        const activeView = this.pageViews[this.currentPageIndex];
+        if (activeView?.zoomTile && !this.pinchState && !this.isDrawing) {
+          const vpRect = this.viewport.getBoundingClientRect();
+          const wrRect = activeView.wrapper.getBoundingClientRect();
+          const visL = Math.max(0, (vpRect.left - wrRect.left) / this.zoomLevel);
+          const visT = Math.max(0, (vpRect.top - wrRect.top) / this.zoomLevel);
+          const visR = (vpRect.right - wrRect.left) / this.zoomLevel;
+          const visB = (vpRect.bottom - wrRect.top) / this.zoomLevel;
+          const t = activeView.zoomTile;
+          if (visL < t.ox + 6 || visT < t.oy + 6 || visR > t.ox + t.tw - 6 || visB > t.oy + t.th - 6) {
+            this.scheduleCrispZoomRerender(80);
+          }
+        }
         this.flashScrollPagePill();
       });
     }, { passive: true });
@@ -2884,10 +3226,16 @@ class GoodNotesApp {
           this.pinchState.moved = true;
         }
 
-        // First pan with two-finger midpoint delta, then focal-zoom around midpoint
+        // First pan with two-finger midpoint delta, then focal-zoom around midpoint with rubber-band damping below fit-width
         this.viewport.scrollLeft -= panDx;
         this.viewport.scrollTop -= panDy;
-        this.applyFocalZoom(this.zoomLevel * scaleFactor, midX, midY, false);
+        const fitZoom = this.getFitPageZoom();
+        let nextZoom = this.zoomLevel * scaleFactor;
+        if (nextZoom < fitZoom && scaleFactor < 1) {
+          const dampedFactor = 1 - (1 - scaleFactor) * 0.45;
+          nextZoom = this.zoomLevel * dampedFactor;
+        }
+        this.applyFocalZoom(nextZoom, midX, midY, false, true);
 
         this.pinchState.lastDist = dist;
         this.pinchState.lastMidX = midX;
@@ -2901,8 +3249,11 @@ class GoodNotesApp {
       if (e.touches.length < 2) {
         const st = this.pinchState;
         this.pinchState = null;
-        if (st.moved) {
-          this.scheduleCrispZoomRerender();
+        const fitZoom = this.getFitPageZoom();
+        if (this.zoomLevel < fitZoom * 0.995) {
+          this.animateZoomBackToFit(st.lastMidX, st.lastMidY);
+        } else if (st.moved) {
+          this.scheduleCrispZoomRerender(55);
         }
       }
     };
@@ -3190,12 +3541,30 @@ class GoodNotesApp {
     const zoomBadgeBtn = document.getElementById('btn-zoom-badge');
     if (zoomBadgeBtn) {
       zoomBadgeBtn.addEventListener('click', () => {
+        this.clearAllZoomTiles();
         this.fitPageZoom();
         this.updateAllPageSizesOnZoom();
-        this.scheduleCrispZoomRerender();
-        this.showToast(`Sayfa boyutu sıfırlandı (${Math.round(this.zoomLevel * 100)}%)`);
+        this.viewport.scrollLeft = 0;
+        this.scheduleCrispZoomRerender(25);
+        this.showToast('Sayfa boyutu sıfırlandı (%100)');
       });
     }
+
+    let resizeFitTimer = null;
+    window.addEventListener('resize', () => {
+      if (!this.activeNotebook || this.editorView.classList.contains('hidden')) return;
+      clearTimeout(resizeFitTimer);
+      resizeFitTimer = setTimeout(() => {
+        if (!this.activeNotebook) return;
+        const prevFit = this.getFitPageZoom();
+        if (this.zoomLevel < prevFit * 1.04) {
+          this.clearAllZoomTiles();
+          this.fitPageZoom();
+          this.updateAllPageSizesOnZoom();
+        }
+        this.scheduleCrispZoomRerender(40);
+      }, 120);
+    }, { passive: true });
 
     // Layer 3 Center Group: Second-Click Anchored Popover Rule!
     document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((btn) => {
@@ -3533,14 +3902,24 @@ class GoodNotesApp {
   // ==================== SECOND-CLICK ANCHORED POPOVERS ====================
   openToolSettingsPopover(tool, anchorEl) {
     if (tool === 'pen') {
+      const flatnessLabel = (v) => {
+        if (v <= 0.05) return 'Yuvarlak';
+        if (v >= 0.95) return 'Düz';
+        return `%${Math.round(v * 100)}`;
+      };
+      const isFountain = this.penType === 'fountain';
+      const isBrush = this.penType === 'brush';
+      const stabVal = this.penStabilization ?? 0;
+
       this.openAnchoredPopover(
         anchorEl,
         `
-          <div class="popover-title">Kalem Ucu ve Hassasiyet</div>
+          <div class="popover-title">${isFountain ? 'Dolma Kalem' : this.penType === 'ball' ? 'Tükenmez Kalem' : isBrush ? 'Fırça Kalemi' : 'Kurşun Kalem'}</div>
+          <canvas id="pen-live-preview" width="520" height="90" style="width:100%;height:45px;background:#FFFFFF;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:8px;display:block;"></canvas>
           <div class="option-grid-2">
             <button class="option-tile ${this.penType === 'fountain' ? 'active' : ''}" data-pt="fountain">Dolma Kalem</button>
             <button class="option-tile ${this.penType === 'ball' ? 'active' : ''}" data-pt="ball">Tükenmez</button>
-            <button class="option-tile ${this.penType === 'brush' ? 'active' : ''}" data-pt="brush">Fırça Kalem</button>
+            <button class="option-tile ${this.penType === 'brush' ? 'active' : ''}" data-pt="brush">Fırça Kalemi</button>
             <button class="option-tile ${this.penType === 'pencil' ? 'active' : ''}" data-pt="pencil">Kurşun Kalem</button>
           </div>
           <div class="option-grid-3" style="margin-bottom:8px;">
@@ -3548,13 +3927,30 @@ class GoodNotesApp {
             <button class="option-tile ${this.penLineStyle === 'dashed' ? 'active' : ''}" data-ls="dashed">- - Kesikli</button>
             <button class="option-tile ${this.penLineStyle === 'dotted' ? 'active' : ''}" data-ls="dotted">••• Noktalı</button>
           </div>
-          <canvas id="pen-live-preview" width="520" height="90" style="width:100%;height:45px;background:#FFFFFF;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:8px;display:block;"></canvas>
+          ${isFountain ? `
+            <label class="toggle-row">
+              <span>Uç Keskinliği: <strong id="sharp-lbl">${Math.round((this.penTipSharpness ?? 0.5) * 100)}%</strong></span>
+              <input type="range" id="rng-sharp" min="0" max="1" step="0.05" value="${this.penTipSharpness ?? 0.5}" style="width:110px;" />
+            </label>
+          ` : ''}
+          ${(isFountain || isBrush) ? `
+            <label class="toggle-row">
+              <span>Basım Duyarlılığı: <strong id="press-lbl">${Math.round((this.penPressureSensitivity ?? 0.5) * 100)}%</strong></span>
+              <input type="range" id="rng-press" min="0" max="1" step="0.05" value="${this.penPressureSensitivity ?? 0.5}" style="width:110px;" />
+            </label>
+          ` : ''}
+          ${isFountain ? `
+            <label class="toggle-row">
+              <span>Kalem Ucu Düzlüğü: <strong id="flat-lbl">${flatnessLabel(this.penTipFlatness ?? 0)}</strong></span>
+              <input type="range" id="rng-flat" min="0" max="1" step="0.05" value="${this.penTipFlatness ?? 0}" style="width:110px;" />
+            </label>
+          ` : ''}
           <label class="toggle-row">
-            <span>Stabilizasyon: <strong id="stab-lbl">${Math.round((this.penStabilization ?? 0.32) * 100)}%</strong></span>
-            <input type="range" id="rng-stab" min="0" max="0.85" step="0.05" value="${this.penStabilization ?? 0.32}" style="width:110px;" />
+            <span>Çizgi Stabilizasyonu: <strong id="stab-lbl">${Math.round(stabVal * 100)}%</strong></span>
+            <input type="range" id="rng-stab" min="0" max="1" step="0.05" value="${stabVal}" style="width:110px;" />
           </label>
           <label class="toggle-row">
-            <span>Büyütünce Kalemi İncelt (Mikro Yazım)</span>
+            <span>Büyütünce Kalemi İncelt</span>
             <input type="checkbox" id="chk-zoom-scale-ink" ${this.zoomScaleInk ? 'checked' : ''} />
           </label>
           <label class="toggle-row">
@@ -3566,18 +3962,32 @@ class GoodNotesApp {
             <input type="checkbox" id="chk-hold-shape" ${this.holdToShape ? 'checked' : ''} />
           </label>
         `,
-        295
+        305
       );
 
       const prevCanvas = document.getElementById('pen-live-preview');
       const pctx = prevCanvas.getContext('2d');
-      pctx.scale(2, 2);
       const samplePts = [];
-      for (let i = 0; i <= 36; i++) {
-        const t = i / 36;
-        samplePts.push({ x: 18 + t * 224, y: 22 + Math.sin(t * Math.PI * 2.3) * 12, p: 0.35 + Math.sin(t * Math.PI) * 0.55 });
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40;
+        samplePts.push({ x: 18 + t * 224, y: 22 + Math.sin(t * Math.PI * 2.1) * 11, p: 0.28 + Math.sin(t * Math.PI) * 0.62 });
       }
-      drawStroke(pctx, { tool: 'pen', penType: this.penType, lineStyle: this.penLineStyle || 'solid', color: this.getActiveColor(), size: Math.max(3, this.getActiveSize() * 1.15), points: samplePts });
+      const redrawPreview = () => {
+        pctx.setTransform(2, 0, 0, 2, 0, 0);
+        pctx.clearRect(0, 0, 260, 45);
+        drawStroke(pctx, {
+          tool: 'pen',
+          penType: this.penType,
+          lineStyle: this.penLineStyle || 'solid',
+          color: this.getActiveColor(),
+          size: Math.max(2.4, this.getActiveSize() * 1.45),
+          tipSharpness: this.penTipSharpness,
+          pressureSensitivity: this.penPressureSensitivity,
+          tipFlatness: this.penTipFlatness,
+          points: samplePts
+        });
+      };
+      redrawPreview();
 
       this.popoverContent.querySelectorAll('[data-pt]').forEach((b) => {
         b.onclick = () => { this.penType = b.dataset.pt; this.openToolSettingsPopover('pen', anchorEl); };
@@ -3589,11 +3999,42 @@ class GoodNotesApp {
           this.openToolSettingsPopover('pen', anchorEl);
         };
       });
+      const sharpInp = document.getElementById('rng-sharp');
+      if (sharpInp) {
+        sharpInp.oninput = (e) => {
+          this.penTipSharpness = Number(e.target.value);
+          localStorage.setItem('grsy_pen_sharpness_v1', String(this.penTipSharpness));
+          document.getElementById('sharp-lbl').textContent = `${Math.round(this.penTipSharpness * 100)}%`;
+          redrawPreview();
+        };
+      }
+      const pressInp = document.getElementById('rng-press');
+      if (pressInp) {
+        pressInp.oninput = (e) => {
+          this.penPressureSensitivity = Number(e.target.value);
+          localStorage.setItem('grsy_pen_pressure_v1', String(this.penPressureSensitivity));
+          document.getElementById('press-lbl').textContent = `${Math.round(this.penPressureSensitivity * 100)}%`;
+          redrawPreview();
+        };
+      }
+      const flatInp = document.getElementById('rng-flat');
+      if (flatInp) {
+        flatInp.oninput = (e) => {
+          this.penTipFlatness = Number(e.target.value);
+          localStorage.setItem('grsy_pen_flatness_v1', String(this.penTipFlatness));
+          document.getElementById('flat-lbl').textContent = flatnessLabel(this.penTipFlatness);
+          redrawPreview();
+        };
+      }
       document.getElementById('rng-stab').oninput = (e) => {
         this.penStabilization = Number(e.target.value);
+        localStorage.setItem('grsy_pen_stab_v1', String(this.penStabilization));
         document.getElementById('stab-lbl').textContent = `${Math.round(this.penStabilization * 100)}%`;
       };
-      document.getElementById('chk-zoom-scale-ink').onchange = (e) => { this.zoomScaleInk = e.target.checked; };
+      document.getElementById('chk-zoom-scale-ink').onchange = (e) => {
+        this.zoomScaleInk = e.target.checked;
+        localStorage.setItem('grsy_zoom_scale_ink_v1', this.zoomScaleInk ? '1' : '0');
+      };
       document.getElementById('chk-scribble-erase').onchange = (e) => {
         this.scribbleToErase = e.target.checked;
         localStorage.setItem('grsy_scribble_erase_v1', this.scribbleToErase ? '1' : '0');
@@ -3797,19 +4238,21 @@ class GoodNotesApp {
 
   openThicknessPopover(anchorEl, slotIdx, isHl) {
     const cur = isHl ? this.hlSizes[slotIdx] : this.penSizes[slotIdx];
-    const min = isHl ? 8 : 1;
-    const max = isHl ? 48 : 18;
+    const min = isHl ? 8 : 0.6;
+    const max = isHl ? 48 : 16;
+    const step = isHl ? 1 : 0.1;
+    const formatSize = (v) => isHl ? `${Math.round(v)} pt` : `${(v / 3.64).toFixed(2)} mm`;
     this.openAnchoredPopover(
       anchorEl,
       `
-        <div class="popover-title">Çizgi Kalınlığı: <span id="sz-lbl">${cur}</span> pt</div>
-        <input type="range" id="sz-slider" min="${min}" max="${max}" step="0.4" value="${cur}" style="width:100%;" />
+        <div class="popover-title">Çizgi Kalınlığı: <span id="sz-lbl">${formatSize(cur)}</span></div>
+        <input type="range" id="sz-slider" min="${min}" max="${max}" step="${step}" value="${cur}" style="width:100%;" />
       `,
       240
     );
     document.getElementById('sz-slider').oninput = (e) => {
       const val = Number(e.target.value);
-      document.getElementById('sz-lbl').textContent = val;
+      document.getElementById('sz-lbl').textContent = formatSize(val);
       if (isHl) this.hlSizes[slotIdx] = val;
       else this.penSizes[slotIdx] = val;
       this.renderContextualRightGroup();
@@ -4251,8 +4694,11 @@ class GoodNotesApp {
     });
 
     document.getElementById('btn-zoom-100').onclick = () => {
-      this.applyFocalZoom(1.0);
-      this.scheduleCrispZoomRerender();
+      this.clearAllZoomTiles();
+      this.fitPageZoom();
+      this.updateAllPageSizesOnZoom();
+      this.viewport.scrollLeft = 0;
+      this.scheduleCrispZoomRerender(25);
       this.closePopover();
     };
 
@@ -4404,7 +4850,7 @@ class GoodNotesApp {
     const refreshCachedBounds = () => {
       const page = this.getPage(view.pageIndex);
       cachedDim = getPageDimensions(page?.orientation || 'portrait');
-      cachedRect = ic.getBoundingClientRect();
+      cachedRect = view.wrapper.getBoundingClientRect();
     };
 
     const toPageCoords = (clientX, clientY) => {
@@ -4623,6 +5069,9 @@ class GoodNotesApp {
         overInk: this.activeTool === 'highlighter' ? !!this.hlOverInk : false,
         penType: this.penType,
         lineStyle: this.activeTool === 'highlighter' ? 'solid' : (this.penLineStyle || 'solid'),
+        tipSharpness: this.penTipSharpness,
+        pressureSensitivity: this.penPressureSensitivity,
+        tipFlatness: this.penTipFlatness,
         color: this.getActiveColor(),
         size: this.getEffectiveStrokeSize(),
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
@@ -4722,7 +5171,7 @@ class GoodNotesApp {
           let nextPt = { x: rulerRes.pt.x, y: rulerRes.pt.y, p: pressure, tilt: this.getPenTilt(ev) };
           const prevPt = this.currentStroke.points[this.currentStroke.points.length - 1];
           if (!rulerRes.snapped) {
-            nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0.32);
+            nextPt = smoothPoint(prevPt, nextPt, this.penStabilization ?? 0);
           } else {
             const badge = document.getElementById('ruler-angle-badge');
             if (badge && rulerRes.cmValue !== null) badge.textContent = `${Math.round(this.ruler.angleDeg)}° • ${rulerRes.cmValue} cm`;
@@ -5516,8 +5965,11 @@ class GoodNotesApp {
         tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
         penType: this.penType,
         lineStyle: this.activeTool === 'highlighter' ? 'solid' : (this.penLineStyle || 'solid'),
+        tipSharpness: this.penTipSharpness,
+        pressureSensitivity: this.penPressureSensitivity,
+        tipFlatness: this.penTipFlatness,
         color: this.getActiveColor(),
-        size: Math.max(1.5, this.getActiveSize() * 0.72),
+        size: this.getActiveSize(),
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
         audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
         audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),

@@ -19,7 +19,7 @@ export function installWorkspaceExtras(app) {
   // Additional state
   app.ruler = { visible: false, cx: 380, cy: 360, angleDeg: 0, lengthPx: 520, heightPx: 54 };
   app.hlOverInk = false;
-  app.penStabilization = 0.32;
+  if (typeof app.penStabilization !== 'number') app.penStabilization = 0;
   app.laserColor = '#FF3B30';
   app.pageLayoutMode = 'vertical'; // vertical | horizontal | two-page
   app.splitViewOpen = false;
