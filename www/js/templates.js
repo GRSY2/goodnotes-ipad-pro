@@ -72,16 +72,17 @@ export function getPageDimensions(orientation = 'portrait', pageSize = 'a4') {
     : { width: base.w, height: base.h };
 }
 
-export function renderPaperTemplate(ctx, width, height, templateId = 'squared') {
+export function renderPaperTemplate(ctx, width, height, templateId = 'squared', opts = {}) {
   const cleanId = normalizeTemplateId(templateId);
+  const isThumb = Boolean(opts?.thumbnail);
 
   ctx.save();
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  ctx.strokeStyle = '#D4D4D8';
+  ctx.strokeStyle = isThumb ? '#9CA3AF' : '#D4D4D8';
   ctx.fillStyle = '#71717A';
-  ctx.lineWidth = 0.72;
+  ctx.lineWidth = isThumb ? 2.1 : 0.72;
 
   switch (cleanId) {
     case 'blank':
@@ -110,7 +111,7 @@ export function renderPaperTemplate(ctx, width, height, templateId = 'squared') 
     case 'ruled': {
       const topStart = 52;
       const step = 30;
-      ctx.lineWidth = 0.8;
+      ctx.lineWidth = isThumb ? 2.2 : 0.8;
       ctx.beginPath();
       for (let y = topStart; y < height - 28; y += step) {
         ctx.moveTo(24, y + 0.5);
@@ -124,12 +125,13 @@ export function renderPaperTemplate(ctx, width, height, templateId = 'squared') 
       const step = 24;
       const startX = Math.floor((width % step) / 2) || step;
       const startY = Math.floor((height % step) / 2) || step;
-      ctx.fillStyle = '#C4C4CC';
+      ctx.fillStyle = isThumb ? '#71717A' : '#C4C4CC';
+      const dotR = isThumb ? 2.6 : 1.15;
       for (let y = startY; y < height - 8; y += step) {
         for (let x = startX; x < width - 8; x += step) {
           if (x <= 8 || y <= 8) continue;
           ctx.beginPath();
-          ctx.arc(x, y, 1.15, 0, Math.PI * 2);
+          ctx.arc(x, y, dotR, 0, Math.PI * 2);
           ctx.fill();
         }
       }

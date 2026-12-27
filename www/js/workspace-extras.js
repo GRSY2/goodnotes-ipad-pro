@@ -3,7 +3,7 @@
 
 import { db } from './db.js';
 import { uid } from './ink-engine.js';
-import { FOLDER_COLORS, FOLDER_ICONS } from './templates.js';
+import { FOLDER_COLORS, FOLDER_ICONS, getPageDimensions } from './templates.js';
 import { renderFullPageToCanvas, exportNotebookToPdfBlob } from './pdf-service.js';
 import {
   checkTextSpelling,
@@ -264,13 +264,13 @@ export function installWorkspaceExtras(app) {
       anchorEl,
       `
         <div class="hig-segmented-control" style="width:100%;margin-bottom:10px;">
-          <button class="seg-btn ${activeTab === 'math' ? 'active' : ''}" data-ai-tab="math">Matematik & Grafik</button>
-          <button class="seg-btn ${activeTab === 'text' ? 'active' : ''}" data-ai-tab="text">Yerel Metin Araçları</button>
+          <button class="seg-btn ${activeTab === 'math' ? 'active' : ''}" data-ai-tab="math">Matematik</button>
+          <button class="seg-btn ${activeTab === 'text' ? 'active' : ''}" data-ai-tab="text">Metin</button>
           <button class="seg-btn ${activeTab === 'diagram' ? 'active' : ''}" data-ai-tab="diagram">Diyagram</button>
         </div>
         <div id="ai-tab-body"></div>
       `,
-      335
+      345
     );
 
     app.popoverContent.querySelectorAll('[data-ai-tab]').forEach((b) => {
@@ -283,7 +283,7 @@ export function installWorkspaceExtras(app) {
 
     if (activeTab === 'math') {
       body.innerHTML = `
-        <label class="form-label">Denklem Çözücü / Fonksiyon (y = f(x))</label>
+        <label class="form-label" for="ai-math-inp">Denklem Çözücü / Fonksiyon (y = f(x))</label>
         <input type="text" id="ai-math-inp" class="form-input" value="x^2 - 5x + 6 = 0" placeholder="Örn: 2x+6=14 veya sin(x), x^2-4" style="margin-bottom:8px;" />
         <div style="display:flex;gap:6px;margin-bottom:10px;">
           <button class="hig-btn-primary" id="btn-solve-eq" style="flex:1;font-size:13px;padding:7px;">Denklemi Çöz</button>
@@ -306,10 +306,13 @@ export function installWorkspaceExtras(app) {
         document.getElementById('btn-insert-math-sol').onclick = () => {
           if (!page) return;
           app.pushUndoSnapshot(idx);
+          const tableDrop = (page.tables?.length || 0) * 215;
+          const textDrop = (page.texts?.length || 0) * 76;
+          const spawnY = Math.min(760, 120 + tableDrop + textDrop);
           page.texts.push({
             id: uid('txt'),
-            x: 90,
-            y: 140,
+            x: 85 + (((page.texts?.length || 0) * 28) % 90),
+            y: spawnY,
             width: 340,
             text: `📐 ${expr}\n${res.title}\n${res.steps.join('\n')}`,
             fontSize: 15,
@@ -477,17 +480,29 @@ export function installWorkspaceExtras(app) {
     splitBody.innerHTML = `<img src="${canvas.toDataURL('image/jpeg', 0.88)}" alt="Yan Yana Sayfa" />`;
   };
 
+  const refitAfterSplitToggle = () => {
+    requestAnimationFrame(() => {
+      if (!app.activeNotebook) return;
+      app.clearAllZoomTiles?.();
+      app.fitPageZoom();
+      app.updateAllPageSizesOnZoom();
+      app.scheduleCrispZoomRerender(35);
+    });
+  };
+
   document.getElementById('btn-split-view').addEventListener('click', (e) => {
     app.splitViewOpen = !app.splitViewOpen;
     e.currentTarget.classList.toggle('active', app.splitViewOpen);
     splitPane.classList.toggle('hidden', !app.splitViewOpen);
     if (app.splitViewOpen) app.renderSplitSecondaryPane();
+    refitAfterSplitToggle();
   });
 
   document.getElementById('btn-close-split').addEventListener('click', () => {
     app.splitViewOpen = false;
     document.getElementById('btn-split-view').classList.remove('active');
     splitPane.classList.add('hidden');
+    refitAfterSplitToggle();
   });
 
   splitDocSel.addEventListener('change', () => { splitPageSel.value = '0'; app.renderSplitSecondaryPane(); });
@@ -957,10 +972,12 @@ export function installWorkspaceExtras(app) {
     if (act === 'restyle') {
       app.pushUndoSnapshot(idx, true);
       const selectedList = page.strokes.filter((s) => app.selection.strokes.has(s.id));
+      const dim = getPageDimensions(page.orientation);
       const restyled = restyleHandwritingStrokes(selectedList, {
         strength: app.neatStrength || 'balanced',
         alignToLines: app.neatLineAlign !== false,
-        template: page.template
+        template: page.template,
+        pageHeight: dim.height
       });
       const mapById = new Map(restyled.map((s) => [s.id, s]));
       page.strokes = page.strokes.map((s) => mapById.get(s.id) || s);
@@ -1050,6 +1067,25 @@ export function installWorkspaceExtras(app) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       app.openInDocumentSearchPopover(document.getElementById('btn-doc-search'));
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=')) {
+      e.preventDefault();
+      app.applyFocalZoom(app.zoomLevel * 1.25, undefined, undefined, false);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+      e.preventDefault();
+      app.applyFocalZoom(app.zoomLevel / 1.25, undefined, undefined, false);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+      e.preventDefault();
+      app.clearAllZoomTiles?.();
+      app.fitPageZoom();
+      app.updateAllPageSizesOnZoom();
+      app.viewport.scrollLeft = 0;
+      app.scheduleCrispZoomRerender(25);
       return;
     }
     if (e.key === 'Escape') {

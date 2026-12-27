@@ -112,8 +112,10 @@ class GoodNotesApp {
     this.hydrationRaf = null;
     try {
       this.nightPaperMode = localStorage.getItem('grsy_night_paper_v1') === '1';
+      this.darkUi = localStorage.getItem('grsy_dark_ui_v1') !== '0';
     } catch {
       this.nightPaperMode = false;
+      this.darkUi = true;
     }
 
     // New Notebook modal picker state
@@ -176,16 +178,19 @@ class GoodNotesApp {
     this.focusedTextModel = null;
     this.focusedTextPageIdx = null;
 
-    // Quick color & stroke width slots (Pen & Highlighter)
-    this.penColors = ['#000000', '#007AFF', '#FF3B30'];
+    // Quick color & stroke width slots (Pen & Highlighter) — persisted cleanly in localStorage
+    let savedSlots = null;
+    try { savedSlots = JSON.parse(localStorage.getItem('grsy_pen_slots_v1') || 'null'); } catch {}
+    this.penColors = Array.isArray(savedSlots?.penColors) && savedSlots.penColors.length === 3 ? savedSlots.penColors : ['#000000', '#007AFF', '#FF3B30'];
     this.activePenColorIdx = 0;
-    this.hlColors = ['#FACC15', '#4ADE80', '#F472B6'];
+    this.hlColors = Array.isArray(savedSlots?.hlColors) && savedSlots.hlColors.length === 3 ? savedSlots.hlColors : ['#FACC15', '#4ADE80', '#F472B6'];
     this.activeHlColorIdx = 0;
 
-    this.penSizes = [1.7, 3.0, 5.4];
+    this.penSizes = Array.isArray(savedSlots?.penSizes) && savedSlots.penSizes.length === 3 ? savedSlots.penSizes : [1.7, 3.0, 5.4];
     this.activePenSizeIdx = 0;
-    this.hlSizes = [14, 22, 32];
+    this.hlSizes = Array.isArray(savedSlots?.hlSizes) && savedSlots.hlSizes.length === 3 ? savedSlots.hlSizes : [14, 22, 32];
     this.activeHlSizeIdx = 1;
+    this.eraserDidSnapshot = false;
 
     // Undo / Redo stacks keyed by page.id
     this.undoStacks = new Map();
@@ -263,7 +268,9 @@ class GoodNotesApp {
     this.bindAudioEvents();
     this.renderNewNotebookPickers();
     this.renderContextualRightGroup();
+    this.setDarkUi(this.darkUi, false);
     this.setNightPaperMode(this.nightPaperMode, false);
+    this.syncDomOverlayInteractivity();
     this.renderLibrary();
     setupIncomingFileBridge(this);
     window.addEventListener('grsy-pencil-tap', ({ detail }) => {
@@ -777,7 +784,7 @@ class GoodNotesApp {
     );
 
     document.getElementById('gear-toggle-dark').addEventListener('click', () => {
-      document.body.classList.toggle('dark-ui');
+      this.setDarkUi(!this.darkUi, false);
       this.openSettingsGearPopover(anchorEl);
     });
     document.getElementById('gear-toggle-contrast').addEventListener('click', () => {
@@ -1100,7 +1107,7 @@ class GoodNotesApp {
       miniCanvas.style.height = '100%';
       const mctx = miniCanvas.getContext('2d');
       mctx.scale(200 / 764, 264 / 1080);
-      renderPaperTemplate(mctx, 764, 1080, tpl.id);
+      renderPaperTemplate(mctx, 764, 1080, tpl.id, { thumbnail: true });
       previewWrap.appendChild(miniCanvas);
 
       const cap = document.createElement('div');
@@ -1442,11 +1449,11 @@ class GoodNotesApp {
 
     const isLockedHidden = !!fld.locked && !this.isItemUnlocked(fld.id);
     el.innerHTML = `
-      <button class="card-fav-star ${fld.favorite ? 'is-fav' : ''}" title="Favori">★</button>
       ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
       ${isLockedHidden ? `<div class="card-lock-overlay"><span style="font-size:24px;">🔒</span><span>Kilitli</span></div>` : ''}
       <div class="folder-card-visual" style="background: linear-gradient(150deg, ${fld.color || '#007AFF'}, ${fld.color || '#5AC8FA'});">
-        <span style="font-size:22px;position:absolute;top:14px;left:14px;">${fld.icon || '📁'}</span>
+        <button class="card-fav-star ${fld.favorite ? 'is-fav' : ''}" title="Favori" aria-label="Favori">★</button>
+        <span style="font-size:22px;position:absolute;top:14px;right:14px;">${fld.icon || '📁'}</span>
         <span style="color:#fff;font-size:12px;font-weight:600;">${this.notebooks.filter((n) => !n.trashed && n.folderId === fld.id).length} öğe</span>
       </div>
       <div class="doc-meta">
@@ -1521,10 +1528,10 @@ class GoodNotesApp {
     const cachedThumb = hasContentForPreview ? this.cardThumbCache.get(thumbKey) : null;
 
     el.innerHTML = `
-      <button class="card-fav-star ${nb.favorite ? 'is-fav' : ''}" title="Favori">★</button>
       ${this.multiSelectMode ? `<div class="card-select-badge ${isChecked ? 'checked' : ''}">${isChecked ? '✓' : ''}</div>` : ''}
       ${isLockedHidden ? `<div class="card-lock-overlay"><span style="font-size:24px;">🔒</span><span>Kilitli</span></div>` : ''}
       <div class="notebook-cover-3d ${cachedThumb ? 'has-live-thumb' : ''}" style="background: ${cover.bg};">
+        <button class="card-fav-star ${nb.favorite ? 'is-fav' : ''}" title="Favori" aria-label="Favori">★</button>
         <div class="notebook-spine" style="background: ${cover.spine};"></div>
         ${cachedThumb
           ? `<img class="notebook-page-thumb" src="${cachedThumb}" alt="" />`
@@ -1618,7 +1625,7 @@ class GoodNotesApp {
             <div style="padding:8px 6px;border-bottom:0.5px solid var(--hig-separator);">
               <div style="font-size:11px;color:var(--hig-text-secondary);margin-bottom:5px;">Klasör Rengi & Simge</div>
               <div style="display:flex;gap:5px;margin-bottom:6px;">
-                ${FOLDER_COLORS.map((c) => `<button data-fld-col="${c}" style="width:20px;height:20px;border-radius:50%;background:${c};border:${item.color === c ? '2px solid #000' : 'none'};"></button>`).join('')}
+                ${FOLDER_COLORS.map((c) => `<button data-fld-col="${c}" aria-label="Klasör rengi ${c}" style="width:20px;height:20px;border-radius:50%;background:${c};border:${item.color === c ? '2px solid var(--hig-text)' : '1px solid rgba(142,142,147,0.35)'};"></button>`).join('')}
               </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap;">
                 ${FOLDER_ICONS.map((ic) => `<button data-fld-ico="${ic}" style="font-size:15px;padding:2px 4px;border-radius:5px;background:var(--hig-surface-secondary);">${ic}</button>`).join('')}
@@ -1873,7 +1880,8 @@ class GoodNotesApp {
     const page = this.activeNotebook.pages[pageIndex] || this.activeNotebook.pages[0];
     const dim = getPageDimensions(page?.orientation || 'portrait');
     const vpW = this.viewport?.clientWidth || window.innerWidth;
-    const availW = Math.max(300, vpW - 16);
+    // Reserve 32px so a vertical scrollbar never induces an unwanted horizontal scrollbar at 100% zoom
+    const availW = Math.max(280, vpW - 32);
     return Math.min(1.65, Math.max(0.45, availW / dim.width));
   }
 
@@ -2183,9 +2191,9 @@ class GoodNotesApp {
     view.zoomTile = null;
 
     view.domOverlay = document.createElement('div');
-    view.domOverlay.className = 'page-layer';
-    view.domOverlay.style.zIndex = '12';
-    view.interCanvas.before(view.paperCanvas, view.hlCanvas, view.inkCanvas, view.zoomDetailCanvas, view.domOverlay, view.zoomInterCanvas);
+    view.domOverlay.className = 'page-layer dom-overlay-layer';
+    view.interCanvas.before(view.paperCanvas, view.hlCanvas, view.inkCanvas, view.zoomDetailCanvas, view.zoomInterCanvas);
+    view.interCanvas.after(view.domOverlay);
   }
 
   dehydratePageView(pageIndex) {
@@ -3468,7 +3476,34 @@ class GoodNotesApp {
       this.zoomTargetBox.classList.remove('hidden');
     }
     this.clearSelection();
+    this.syncDomOverlayInteractivity();
     this.pageViews.forEach((_, idx) => this.renderPageDomOverlays(idx));
+  }
+
+  syncDomOverlayInteractivity() {
+    this.viewport?.classList.toggle('dom-interactive', !!(this.readOnly || this.activeTool === 'text'));
+  }
+
+  setDarkUi(enabled, announce = false) {
+    this.darkUi = !!enabled;
+    try {
+      localStorage.setItem('grsy_dark_ui_v1', this.darkUi ? '1' : '0');
+    } catch {}
+    document.body.classList.toggle('dark-ui', this.darkUi);
+    if (announce) {
+      this.showToast(this.darkUi ? '🌙 Karanlık görünüm açıldı' : '☀️ Açık görünüm açıldı');
+    }
+  }
+
+  savePenSlots() {
+    try {
+      localStorage.setItem('grsy_pen_slots_v1', JSON.stringify({
+        penColors: this.penColors,
+        hlColors: this.hlColors,
+        penSizes: this.penSizes,
+        hlSizes: this.hlSizes
+      }));
+    } catch {}
   }
 
   setNightPaperMode(enabled, announce = true) {
@@ -3491,7 +3526,10 @@ class GoodNotesApp {
   bindEditorEvents() {
     // Layer 1 Left Zone:
     document.getElementById('btn-back-library').addEventListener('click', () => this.backToLibrary());
-    document.getElementById('btn-page-grid').addEventListener('click', () => this.openPagesOverviewModal('thumbs'));
+    document.getElementById('btn-page-grid').addEventListener('click', () => {
+      this.closePopover();
+      this.openPagesOverviewModal('thumbs');
+    });
 
     // In-Document Search Popover
     document.getElementById('btn-doc-search').addEventListener('click', (e) => {
@@ -3588,6 +3626,7 @@ class GoodNotesApp {
         this.clearSelection();
         document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
+        this.syncDomOverlayInteractivity();
         this.renderContextualRightGroup();
         this.pageViews.forEach((_, idx) => this.renderPageDomOverlays(idx));
       });
@@ -3661,6 +3700,7 @@ class GoodNotesApp {
     document.querySelectorAll('.tb-tool-btn[data-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tool === toolName);
     });
+    this.syncDomOverlayInteractivity();
     this.renderContextualRightGroup();
   }
 
@@ -3690,6 +3730,8 @@ class GoodNotesApp {
     // 2. TEXT BOX: Font Family, Size (- / pt / +), Alignment, Text Color
     if (tool === 'text') {
       const fontSel = document.createElement('select');
+      fontSel.id = 'tb-font-select';
+      fontSel.setAttribute('aria-label', 'Yazı Tipi');
       fontSel.className = 'tb-mini-select';
       const fonts = [
         { label: 'SF Pro', val: '-apple-system, "SF Pro Text", sans-serif' },
@@ -3840,6 +3882,8 @@ class GoodNotesApp {
     colors.forEach((hex, idx) => {
       const btn = document.createElement('button');
       btn.className = `color-slot ${idx === activeCIdx ? 'active' : ''}`;
+      btn.title = `Renk ${idx + 1} (${hex})`;
+      btn.setAttribute('aria-label', `Renk ${idx + 1}`);
       btn.innerHTML = `<span class="color-slot-inner" style="background:${hex};"></span>`;
       btn.addEventListener('click', () => {
         if ((isHl ? this.activeHlColorIdx : this.activePenColorIdx) === idx) {
@@ -3856,11 +3900,16 @@ class GoodNotesApp {
     const sizes = isHl ? this.hlSizes : this.penSizes;
     const activeSIdx = isHl ? this.activeHlSizeIdx : this.activePenSizeIdx;
 
-    sizes.forEach((_, idx) => {
+    sizes.forEach((szVal, idx) => {
       const btn = document.createElement('button');
       btn.className = `size-slot ${idx === activeSIdx ? 'active' : ''}`;
-      const h = isHl ? (5 + idx * 3) : (2 + idx * 2);
-      btn.innerHTML = `<span class="size-line-preview" style="height:${h}px;"></span>`;
+      const sizeText = isHl ? `${Math.round(szVal)} pt` : `${(szVal / 3.64).toFixed(2)} mm`;
+      btn.title = `Kalınlık ${idx + 1}: ${sizeText}`;
+      btn.setAttribute('aria-label', `Kalınlık ${idx + 1}: ${sizeText}`);
+      const h = isHl
+        ? Math.max(4, Math.min(16, 3 + szVal * 0.27))
+        : Math.max(1.5, Math.min(14, 1.1 + szVal * 0.85));
+      btn.innerHTML = `<span class="size-line-preview" style="height:${h.toFixed(1)}px;"></span>`;
       btn.addEventListener('click', () => {
         if ((isHl ? this.activeHlSizeIdx : this.activePenSizeIdx) === idx) {
           this.openThicknessPopover(btn, idx, isHl);
@@ -3899,6 +3948,10 @@ class GoodNotesApp {
         localStorage.setItem('grsy_neat_handwriting_v1', this.neatHandwriting ? '1' : '0');
         if (!this.neatHandwriting) this.cancelNeatWordQueue();
         this.renderContextualRightGroup();
+        if (!this.popover.classList.contains('hidden') && document.getElementById('chk-neat-hw')) {
+          const penBtn = document.querySelector('.tb-tool-btn[data-tool="pen"]');
+          if (penBtn) this.openToolSettingsPopover('pen', penBtn);
+        }
         this.showToast(this.neatHandwriting
           ? '✦ Akıllı El Yazısı açıldı (el yazınız korunarak düzeltilir)'
           : 'Akıllı El Yazısı kapatıldı');
@@ -3915,11 +3968,12 @@ class GoodNotesApp {
     return this.activeTool === 'highlighter' ? this.hlSizes[this.activeHlSizeIdx] : this.penSizes[this.activePenSizeIdx];
   }
 
-  // Scales stroke width inversely when zoomed in (>100%) so zoomed micro-writing stays crisp & tiny when zoomed back out!
+  // Scales stroke width inversely relative to fit-zoom only when user explicitly enables micro-writing mode
   getEffectiveStrokeSize() {
     const base = this.getActiveSize();
-    if (this.zoomScaleInk && this.zoomLevel > 1.02) {
-      return base / this.zoomLevel;
+    const relZoom = this.zoomLevel / Math.max(0.1, this.getFitPageZoom());
+    if (this.zoomScaleInk && relZoom > 1.04) {
+      return base / relZoom;
     }
     return base;
   }
@@ -3936,11 +3990,12 @@ class GoodNotesApp {
       const isBrush = this.penType === 'brush';
       const stabVal = this.penStabilization ?? 0;
 
+      const isDarkPrev = document.body.classList.contains('dark-ui');
       this.openAnchoredPopover(
         anchorEl,
         `
           <div class="popover-title">${isFountain ? 'Dolma Kalem' : this.penType === 'ball' ? 'Tükenmez Kalem' : isBrush ? 'Fırça Kalemi' : 'Kurşun Kalem'}</div>
-          <canvas id="pen-live-preview" width="520" height="90" style="width:100%;height:45px;background:#FFFFFF;border:0.5px solid var(--hig-separator);border-radius:8px;margin-bottom:8px;display:block;"></canvas>
+          <canvas id="pen-live-preview" width="520" height="96" style="width:100%;height:48px;background:${isDarkPrev ? '#262629' : '#FFFFFF'};border:0.5px solid var(--hig-separator);border-radius:10px;margin-bottom:8px;display:block;"></canvas>
           <div class="option-grid-2">
             <button class="option-tile ${this.penType === 'fountain' ? 'active' : ''}" data-pt="fountain">Dolma Kalem</button>
             <button class="option-tile ${this.penType === 'ball' ? 'active' : ''}" data-pt="ball">Tükenmez</button>
@@ -4010,17 +4065,19 @@ class GoodNotesApp {
       const samplePts = [];
       for (let i = 0; i <= 40; i++) {
         const t = i / 40;
-        samplePts.push({ x: 18 + t * 224, y: 22 + Math.sin(t * Math.PI * 2.1) * 11, p: 0.28 + Math.sin(t * Math.PI) * 0.62 });
+        samplePts.push({ x: 18 + t * 224, y: 24 + Math.sin(t * Math.PI * 2.1) * 9, p: 0.28 + Math.sin(t * Math.PI) * 0.62 });
       }
       const redrawPreview = () => {
         pctx.setTransform(2, 0, 0, 2, 0, 0);
-        pctx.clearRect(0, 0, 260, 45);
+        pctx.clearRect(0, 0, 260, 48);
+        const rawCol = this.getActiveColor();
+        const prevCol = (isDarkPrev && (rawCol.toLowerCase() === '#000000' || rawCol.toLowerCase() === '#111111')) ? '#FFFFFF' : rawCol;
         drawStroke(pctx, {
           tool: 'pen',
           penType: this.penType,
           lineStyle: this.penLineStyle || 'solid',
-          color: this.getActiveColor(),
-          size: Math.max(2.4, this.getActiveSize() * 1.45),
+          color: prevCol,
+          size: Math.min(10.5, Math.max(2.0, this.getActiveSize() * 1.1)),
           tipSharpness: this.penTipSharpness,
           pressureSensitivity: this.penPressureSensitivity,
           tipFlatness: this.penTipFlatness,
@@ -4227,7 +4284,7 @@ class GoodNotesApp {
             <button class="option-tile ${this.laserMode === 'dot' ? 'active' : ''}" data-lm="dot">Nokta</button>
           </div>
           <div style="display:flex;justify-content:center;gap:8px;margin-top:6px;">
-            ${lColors.map((c) => `<button data-lcol="${c}" style="width:24px;height:24px;border-radius:50%;background:${c};border:${(this.laserColor || '#FF3B30') === c ? '2.5px solid #000' : 'none'};"></button>`).join('')}
+            ${lColors.map((c) => `<button data-lcol="${c}" aria-label="Lazer rengi ${c}" style="width:24px;height:24px;border-radius:50%;background:${c};border:${(this.laserColor || '#FF3B30') === c ? '2.5px solid var(--hig-text)' : 'none'};"></button>`).join('')}
           </div>
         `,
         250
@@ -4255,6 +4312,7 @@ class GoodNotesApp {
     this.openCustomColorCallbackPopover(anchorEl, cur, (hex) => {
       if (isHl) this.hlColors[slotIdx] = hex;
       else this.penColors[slotIdx] = hex;
+      this.savePenSlots();
       this.renderContextualRightGroup();
     });
   }
@@ -4306,8 +4364,8 @@ class GoodNotesApp {
     this.openAnchoredPopover(
       anchorEl,
       `
-        <div class="popover-title">Çizgi Kalınlığı: <span id="sz-lbl">${formatSize(cur)}</span></div>
-        <input type="range" id="sz-slider" min="${min}" max="${max}" step="${step}" value="${cur}" style="width:100%;" />
+        <div class="popover-title"><label for="sz-slider">Çizgi Kalınlığı: <span id="sz-lbl">${formatSize(cur)}</span></label></div>
+        <input type="range" id="sz-slider" aria-label="Çizgi Kalınlığı" min="${min}" max="${max}" step="${step}" value="${cur}" style="width:100%;" />
       `,
       240
     );
@@ -4316,6 +4374,7 @@ class GoodNotesApp {
       document.getElementById('sz-lbl').textContent = formatSize(val);
       if (isHl) this.hlSizes[slotIdx] = val;
       else this.penSizes[slotIdx] = val;
+      this.savePenSlots();
       this.renderContextualRightGroup();
     };
   }
@@ -4324,8 +4383,8 @@ class GoodNotesApp {
     this.openAnchoredPopover(
       anchorEl,
       `
-        <div class="popover-title">Belge İçi Arama</div>
-        <input type="text" id="doc-search-inp" class="form-input" placeholder="Metin veya başlık ara..." style="margin-bottom:8px;" />
+        <div class="popover-title"><label for="doc-search-inp">Belge İçi Arama</label></div>
+        <input type="text" id="doc-search-inp" aria-label="Belge İçi Arama" class="form-input" placeholder="Metin veya başlık ara..." style="margin-bottom:8px;" />
         <div id="doc-search-results" style="max-height:200px;overflow-y:auto;font-size:13px;color:var(--hig-text-secondary);">
           Aramak istediğiniz kelimeyi yazın.
         </div>
@@ -4363,7 +4422,7 @@ class GoodNotesApp {
       resEl.innerHTML = `<div class="hig-menu-list">${hits.map((h) => `
         <button class="hig-menu-item" data-jump-hit="${h.idx}">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(h.snippet)}</span>
-          <span style="color:var(--hig-blue);font-size:12px;font-weight:600;">Syf ${h.idx + 1}</span>
+          <span style="color:var(--hig-blue);font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0;">Syf ${h.idx + 1}</span>
         </button>
       `).join('')}</div>`;
 
@@ -4664,6 +4723,10 @@ class GoodNotesApp {
           <button class="option-tile ${this.pageLayoutMode === 'two-page' ? 'active' : ''}" data-layout-m="two-page">Çift Sayfa</button>
         </div>
         <div class="hig-menu-list">
+          <button class="hig-menu-item" id="btn-editor-toggle-dark">
+            <span>Karanlık Görünüm</span>
+            <span style="color:var(--hig-blue);font-weight:600;">${this.darkUi ? 'Açık' : 'Kapalı'}</span>
+          </button>
           <button class="hig-menu-item" id="btn-custom-tpl-up"><span>Özel Şablon İçe Aktar...</span></button>
           <button class="hig-menu-item" id="btn-add-page-before"><span>Öncesine Sayfa Ekle</span></button>
           <button class="hig-menu-item" id="btn-page-comments"><span>Yorumlar & İş Birliği (${(page.comments || []).length})</span></button>
@@ -4686,6 +4749,11 @@ class GoodNotesApp {
         this.openMorePagePopover(anchorEl);
       };
     });
+
+    document.getElementById('btn-editor-toggle-dark').onclick = () => {
+      this.setDarkUi(!this.darkUi, false);
+      this.openMorePagePopover(anchorEl);
+    };
 
     document.getElementById('btn-custom-tpl-up').onclick = () => {
       this.closePopover();
@@ -4935,7 +5003,10 @@ class GoodNotesApp {
     ic.addEventListener('pointerdown', (e) => {
       if (this.isZoomDrawing && e.pointerType !== 'touch') return;
       if (!this.readOnly && e.pointerType === 'touch' && ((this.isDrawing && this.activePointerType === 'pen') || this.isZoomDrawing || (performance.now() - this.lastPenEventAt < 580))) return;
-      if (!this.popover.classList.contains('hidden')) this.closePopover();
+      if (!this.popover.classList.contains('hidden')) {
+        this.closePopover();
+        if (e.pointerType !== 'touch') return;
+      }
       const pageIndex = view.pageIndex;
       if (this.currentPageIndex !== pageIndex) {
         this.currentPageIndex = pageIndex;
@@ -5100,9 +5171,9 @@ class GoodNotesApp {
         return;
       }
 
-      // Eraser Tool
+      // Eraser Tool — defer undo snapshot until first actual hit so empty swipes don't pollute Undo history
       if (this.activeTool === 'eraser') {
-        this.pushUndoSnapshot(pageIndex);
+        this.eraserDidSnapshot = false;
         this.isDrawing = true;
         this.drawingPageIndex = pageIndex;
         this.activePointerId = e.pointerId;
@@ -5481,8 +5552,9 @@ class GoodNotesApp {
 
     if (!res.changed) return;
 
-    // Push a deep undo snapshot so 1 tap of Undo reverts word alignment if desired
-    this.pushUndoSnapshot(pageIndex, true);
+    // Push a deep undo snapshot for multi-stroke word alignment so 1 tap of Undo reverts word alignment;
+    // for single-stroke words, pointerdown just pushed the snapshot so 1 Undo removes the stroke cleanly.
+    if (cluster.length >= 2) this.pushUndoSnapshot(pageIndex, true);
     const byId = new Map(res.strokes.map((s) => [s.id, s]));
     page.strokes = page.strokes.map((s) => byId.get(s.id) || s);
     this.redrawPageInk(pageIndex);
@@ -5537,39 +5609,63 @@ class GoodNotesApp {
     if (!page) return false;
     let changed = false;
     const baseR = this.eraserSizes[this.activeEraserSizeIdx] || 18;
-    const r = (this.zoomScaleInk && this.zoomLevel > 1.02) ? (baseR / this.zoomLevel) : baseR;
+    const relZoom = this.zoomLevel / Math.max(0.1, this.getFitPageZoom());
+    const r = (this.zoomScaleInk && relZoom > 1.04) ? (baseR / relZoom) : baseR;
+    const ensureSnapshot = () => {
+      if (!this.eraserDidSnapshot) {
+        this.eraserDidSnapshot = true;
+        this.pushUndoSnapshot(pageIndex);
+      }
+    };
 
     if (this.eraserType === 'stroke') {
-      const before = page.strokes.length;
-      page.strokes = page.strokes.filter((s) => {
-        if (this.eraseHighlighterOnly && s.tool !== 'highlighter') return true;
-        return !s.points.some((p) => Math.hypot(p.x - x, p.y - y) <= r + (s.size || 3) * 0.5);
+      const hitAny = page.strokes.some((s) => {
+        if (this.eraseHighlighterOnly && s.tool !== 'highlighter') return false;
+        return s.points.some((p) => Math.hypot(p.x - x, p.y - y) <= r + (s.size || 3) * 0.5);
       });
-      if (page.strokes.length !== before) changed = true;
+      if (hitAny) {
+        ensureSnapshot();
+        page.strokes = page.strokes.filter((s) => {
+          if (this.eraseHighlighterOnly && s.tool !== 'highlighter') return true;
+          return !s.points.some((p) => Math.hypot(p.x - x, p.y - y) <= r + (s.size || 3) * 0.5);
+        });
+        changed = true;
+      }
     } else {
       const nextStrokes = [];
+      let anyHit = false;
       for (const s of page.strokes) {
         if (this.eraseHighlighterOnly && s.tool !== 'highlighter') {
           nextStrokes.push(s);
           continue;
         }
         const res = splitStrokeByCircle(s, x, y, r);
-        if (res.hit) changed = true;
+        if (res.hit) anyHit = true;
         nextStrokes.push(...res.strokes);
       }
-      page.strokes = nextStrokes;
+      if (anyHit) {
+        ensureSnapshot();
+        page.strokes = nextStrokes;
+        changed = true;
+      }
     }
 
     if (!this.eraseHighlighterOnly) {
       if (page.shapes?.length) {
-        const beforeSh = page.shapes.length;
-        page.shapes = page.shapes.filter((sh) => !hitTestShape(sh, x, y, r));
-        if (page.shapes.length !== beforeSh) changed = true;
+        const hitShape = page.shapes.some((sh) => hitTestShape(sh, x, y, r));
+        if (hitShape) {
+          ensureSnapshot();
+          page.shapes = page.shapes.filter((sh) => !hitTestShape(sh, x, y, r));
+          changed = true;
+        }
       }
       if (page.tapes?.length) {
-        const beforeTp = page.tapes.length;
-        page.tapes = page.tapes.filter((tp) => !hitTestTape(tp, x, y, r * 0.6));
-        if (page.tapes.length !== beforeTp) changed = true;
+        const hitTape = page.tapes.some((tp) => hitTestTape(tp, x, y, r * 0.6));
+        if (hitTape) {
+          ensureSnapshot();
+          page.tapes = page.tapes.filter((tp) => !hitTestTape(tp, x, y, r * 0.6));
+          changed = true;
+        }
       }
     }
 
@@ -6100,6 +6196,10 @@ class GoodNotesApp {
 
     let zoomPointerId = null;
     zc.addEventListener('pointerdown', (e) => {
+      if (this.popover && !this.popover.classList.contains('hidden')) {
+        this.closePopover();
+        return;
+      }
       if (this.readOnly || e.pointerType === 'touch' || zoomPointerId !== null || this.isDrawing) return;
       if (e.pointerType === 'pen') this.lastPenEventAt = performance.now();
       e.preventDefault();
@@ -6113,23 +6213,32 @@ class GoodNotesApp {
       }
 
       const mapped = toZoomPageCoords(e.clientX, e.clientY);
-      this.pushUndoSnapshot(this.currentPageIndex);
+      const pageForLayer = this.getPage(this.currentPageIndex);
+      if (this.activeTool !== 'eraser' && this.isActiveLayerLocked && this.isActiveLayerLocked(pageForLayer)) {
+        this.showToast('Aktif katman kilitli veya gizli');
+        zoomPointerId = null;
+        return;
+      }
       this.isZoomDrawing = true;
       this.drawingPageIndex = this.currentPageIndex;
       if (this.activeTool === 'eraser') {
+        this.eraserDidSnapshot = false;
         if (this.eraseAtPoint(this.drawingPageIndex, mapped.x, mapped.y)) this.scheduleSave();
         return;
       }
+      this.pushUndoSnapshot(this.currentPageIndex);
       this.currentStroke = {
         id: uid('stk'),
+        layerId: pageForLayer?.activeLayerId || 'layer-default',
         tool: this.activeTool === 'highlighter' ? 'highlighter' : 'pen',
+        overInk: this.activeTool === 'highlighter' ? !!this.hlOverInk : false,
         penType: this.penType,
         lineStyle: this.activeTool === 'highlighter' ? 'solid' : (this.penLineStyle || 'solid'),
         tipSharpness: this.penTipSharpness,
         pressureSensitivity: this.penPressureSensitivity,
         tipFlatness: this.penTipFlatness,
         color: this.getActiveColor(),
-        size: this.getActiveSize(),
+        size: this.getEffectiveStrokeSize(),
         opacity: this.activeTool === 'highlighter' ? 0.36 : 1,
         audioId: this.audioRecorder.isRecording ? this.audioRecorder.recordingId : null,
         audioOffsetMs: this.audioRecorder.getCurrentRecordOffsetMs(),
@@ -6242,24 +6351,69 @@ class GoodNotesApp {
     zctx.clearRect(0, 0, cw, ch);
 
     const dim = getPageDimensions(page.orientation);
-    const srcDpr = view.paperCanvas.width / dim.width;
+    const scaleX = cw / this.zoomBox.w;
+    const scaleY = ch / this.zoomBox.h;
+    const bx = this.zoomBox.x;
+    const by = this.zoomBox.y;
+    const boxRect = { ox: bx, oy: by, tw: this.zoomBox.w, th: this.zoomBox.h };
 
-    const sx = this.zoomBox.x * srcDpr;
-    const sy = this.zoomBox.y * srcDpr;
-    const sw = this.zoomBox.w * srcDpr;
-    const sh = this.zoomBox.h * srcDpr;
+    // Render crisp vector paper, strokes, shapes, tapes & text directly at Retina zoom scale!
+    zctx.save();
+    zctx.setTransform(dpr * scaleX, 0, 0, dpr * scaleY, -bx * dpr * scaleX, -by * dpr * scaleY);
 
-    zctx.drawImage(view.paperCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-    zctx.drawImage(view.hlCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-    zctx.drawImage(view.inkCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+    const source = page.pdfBgDataUrl || page.customTemplateDataUrl;
+    if (!source) {
+      renderPaperTemplate(zctx, dim.width, dim.height, page.template);
+    } else {
+      zctx.fillStyle = '#FFFFFF';
+      zctx.fillRect(bx, by, this.zoomBox.w, this.zoomBox.h);
+      const image = this.pdfBgCache.get(source);
+      if (image && image.complete && image.naturalWidth) {
+        zctx.drawImage(image, 0, 0, dim.width, dim.height);
+      }
+    }
 
-    if (this.currentStroke && this.drawingPageIndex === this.currentPageIndex) {
+    const canSee = (layerId) => !this.isItemLayerVisible || this.isItemLayerVisible(page, layerId);
+
+    for (const s of (page.strokes || [])) {
+      if (s.tool !== 'highlighter' || s.overInk) continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, boxRect)) continue;
+      drawStroke(zctx, s, this.playbackHighlightMs);
+    }
+    for (const s of (page.strokes || [])) {
+      if (s.tool === 'highlighter') continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, boxRect)) continue;
+      drawStroke(zctx, s, this.playbackHighlightMs);
+    }
+    for (const sh of (page.shapes || [])) {
+      if (!canSee(sh.layerId)) continue;
+      drawShape(zctx, sh);
+    }
+    for (const s of (page.strokes || [])) {
+      if (s.tool !== 'highlighter' || !s.overInk) continue;
+      if (!canSee(s.layerId) || !this.strokeIntersectsRect(s, boxRect)) continue;
+      drawStroke(zctx, s, this.playbackHighlightMs);
+    }
+    for (const tp of (page.tapes || [])) {
+      if (!canSee(tp.layerId)) continue;
+      drawTape(zctx, tp);
+    }
+    for (const t of (page.texts || [])) {
+      if (!canSee(t.layerId)) continue;
+      if (t.x > bx + this.zoomBox.w || t.y > by + this.zoomBox.h) continue;
       zctx.save();
-      zctx.scale(cw / this.zoomBox.w, ch / this.zoomBox.h);
-      zctx.translate(-this.zoomBox.x, -this.zoomBox.y);
-      drawStroke(zctx, this.currentStroke);
+      zctx.fillStyle = t.color || '#000000';
+      zctx.font = `${t.fontWeight || '400'} ${t.fontSize || 16}px ${t.fontFamily || '-apple-system, sans-serif'}`;
+      const lines = String(t.text || '').split('\n');
+      const lh = (t.fontSize || 16) * 1.4;
+      lines.forEach((line, i) => zctx.fillText(line, t.x + 8, t.y + 5 + (t.fontSize || 16) + i * lh));
       zctx.restore();
     }
+
+    if (this.currentStroke && this.drawingPageIndex === this.currentPageIndex) {
+      drawStroke(zctx, this.currentStroke);
+    }
+    zctx.restore();
   }
 
   // ==================== SYNCED AUDIO RECORDING ====================
@@ -6299,6 +6453,7 @@ class GoodNotesApp {
 
     document.getElementById('btn-audio-rec').addEventListener('click', async (e) => {
       if (!this.activeNotebook) return;
+      this.closePopover();
       if (this.audioRecorder.isRecording) {
         await this.finishAudioRecording();
         return;

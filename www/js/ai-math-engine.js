@@ -728,21 +728,31 @@ export function solveMathExpression(input) {
               steps: [`Standart form: ${c.toFixed(2)} = 0`]
             };
           }
+          const fmtSigned = (n, suffix = '') => {
+            const v = Number(n.toFixed(4));
+            if (Math.abs(v) < 1e-9) return '';
+            return v >= 0 ? ` + ${v}${suffix}` : ` - ${Math.abs(v)}${suffix}`;
+          };
           const root = -c / b;
           const rounded = Number(root.toFixed(6));
           return {
             title: `x = ${rounded}`,
             steps: [
-              `1. Denklemi standart doğrusal forma düzenle: ${Number(b.toFixed(4))}x + (${Number(c.toFixed(4))}) = 0`,
+              `1. Denklemi standart doğrusal forma düzenle: ${Number(b.toFixed(4))}x${fmtSigned(c)} = 0`,
               `2. Sabit terimi karşıya at: ${Number(b.toFixed(4))}x = ${Number((-c).toFixed(4))}`,
               `3. Her iki tarafı ${Number(b.toFixed(4))} katsayısına böl: x = ${rounded}`
             ]
           };
         } else {
           // Quadratic equation: a*x^2 + b*x + c = 0
+          const fmtSigned = (n, suffix = '') => {
+            const v = Number(n.toFixed(3));
+            if (Math.abs(v) < 1e-9) return '';
+            return v >= 0 ? ` + ${v}${suffix}` : ` - ${Math.abs(v)}${suffix}`;
+          };
           const delta = b * b - 4 * a * c;
           const steps = [
-            `1. İkinci dereceden standart form: ${Number(a.toFixed(3))}x² + (${Number(b.toFixed(3))})x + (${Number(c.toFixed(3))}) = 0`,
+            `1. İkinci dereceden standart form: ${Number(a.toFixed(3))}x²${fmtSigned(b, 'x')}${fmtSigned(c)} = 0`,
             `2. Diskriminant: Δ = b² - 4ac = ${Number(delta.toFixed(4))}`
           ];
           if (delta < -1e-9) {

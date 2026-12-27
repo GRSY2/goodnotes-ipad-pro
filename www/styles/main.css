@@ -22,19 +22,80 @@
 }
 
 body.dark-ui {
-  --hig-bar-bg: rgba(28, 28, 30, 0.96);
+  color-scheme: dark;
+  --hig-blue: #409CFF;
+  --hig-blue-tint: rgba(10, 132, 255, 0.24);
+  --hig-red: #FF554A;
+  --hig-green: #30D158;
+  --hig-bar-bg: rgba(28, 28, 30, 0.97);
   --hig-surface: #1C1C1E;
   --hig-surface-secondary: #2C2C2E;
-  --hig-sidebar-bg: #1C1C1E;
-  --hig-canvas-bg: #000000;
+  --hig-sidebar-bg: #161618;
+  --hig-canvas-bg: #141416;
   --hig-separator: #38383A;
-  --hig-tab-strip-bg: #000000;
-  --hig-tab-inactive: #2C2C2E;
+  --hig-tab-strip-bg: #0E0E10;
+  --hig-tab-inactive: #252528;
   --hig-tab-active: #1C1C1E;
-  --hig-text: #FFFFFF;
+  --hig-text: #F5F5F7;
   --hig-text-secondary: #AEAEB2;
   --hig-text-tertiary: #8E8E93;
-  --hig-capsule-dark: rgba(58, 58, 60, 0.97);
+  --hig-capsule-dark: rgba(54, 54, 58, 0.98);
+  --hig-popover-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+body.dark-ui .hig-btn-primary {
+  background: #0A84FF;
+  color: #FFFFFF;
+}
+
+body.dark-ui input[type="checkbox"],
+body.dark-ui input[type="range"] {
+  accent-color: #0A84FF;
+}
+
+body.dark-ui ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+body.dark-ui ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body.dark-ui ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+body.dark-ui .seg-btn.active {
+  background: #3A3A3C;
+  color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+body.dark-ui .hig-segmented-control {
+  background: rgba(118, 118, 128, 0.24);
+}
+
+body.dark-ui .color-slot-inner {
+  border: 1px solid rgba(255, 255, 255, 0.32);
+}
+
+body.dark-ui .pen-preset-dot {
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.popover-panel .hig-segmented-control {
+  display: flex;
+  width: 100%;
+}
+
+.popover-panel .seg-btn {
+  padding: 5px 6px;
+  font-size: 11.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 * {
@@ -530,22 +591,38 @@ button {
   overflow: hidden;
 }
 
-/* Sol Üst Köşe Favori Yıldızı */
+/* Sol Üst Köşe Favori Yıldızı (Kapak / Klasör içine kilitli) */
 .card-fav-star {
   position: absolute;
-  top: 8px;
-  left: 18px;
+  top: 7px;
+  left: 7px;
   z-index: 4;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.82);
-  background: rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.86);
+  background: rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(4px);
-  font-size: 13px;
+  font-size: 12px;
+}
+
+.lib-grid.list-view .card-fav-star {
+  position: static;
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--hig-text-tertiary);
+  order: 2;
+}
+
+.lib-grid.list-view .card-fav-star.is-fav {
+  color: #FFD60A;
+}
+
+.lib-grid.list-view .notebook-page-count-pill {
+  display: none;
 }
 
 .card-fav-star.is-fav {
@@ -1145,6 +1222,29 @@ button {
   user-select: none;
 }
 
+/* DOM Katmanı: Çizim modunda pointer-events kapalı (kalem üstüne rahatça yazar); Metin & Okuma modunda 100% tıklanabilir! */
+.dom-overlay-layer {
+  z-index: 16;
+  pointer-events: none;
+}
+
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .canvas-text-item,
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .canvas-image-item,
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .smart-table-widget,
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .smart-table-widget *,
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .pdf-form-input,
+.canvas-viewport:not(.dom-interactive) .dom-overlay-layer .pdf-selectable-span {
+  pointer-events: none !important;
+}
+
+.canvas-viewport.dom-interactive .dom-overlay-layer .canvas-text-item,
+.canvas-viewport.dom-interactive .dom-overlay-layer .canvas-image-item,
+.canvas-viewport.dom-interactive .dom-overlay-layer .smart-table-widget,
+.canvas-viewport.dom-interactive .dom-overlay-layer .pdf-form-input,
+.canvas-viewport.dom-interactive .dom-overlay-layer .pdf-selectable-span {
+  pointer-events: auto;
+}
+
 /* Goodnotes 6 Tarzı Aşağı Çekerek Yeni Sayfa Oluşturma Göstergesi */
 .pull-new-page-zone {
   width: 100%;
@@ -1307,28 +1407,33 @@ button {
   z-index: 5;
 }
 
-/* Kement (Lasso) 7 Aksiyonlu Koyu Gri Yatay Kapsül Menü */
+/* Kement (Lasso) Aksiyon Kapsül Menü */
 .lasso-action-pill {
   position: absolute;
   z-index: 26;
   background: var(--hig-capsule-dark);
   color: #FFFFFF;
   border-radius: 10px;
-  padding: 3px 4px;
+  padding: 2px 3px;
   display: inline-flex;
   align-items: center;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
   pointer-events: auto;
   transform: translateX(-50%);
-  max-width: 94vw;
+  max-width: 96vw;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.lasso-action-pill::-webkit-scrollbar {
+  display: none;
 }
 
 .lasso-action-pill button {
   color: #FFFFFF;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  padding: 6px 9px;
+  padding: 5px 7px;
   white-space: nowrap;
   border-right: 0.5px solid rgba(255, 255, 255, 0.18);
 }
@@ -2303,7 +2408,7 @@ body.dark-ui.high-contrast {
   top: calc(134px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 36;
+  z-index: 28;
   background: var(--hig-surface);
   border: 0.5px solid var(--hig-separator);
   border-radius: 999px;
@@ -2311,11 +2416,21 @@ body.dark-ui.high-contrast {
   display: flex;
   align-items: center;
   gap: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  max-width: 92vw;
+  max-width: 94vw;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.favorite-pen-case::-webkit-scrollbar {
+  display: none;
+}
+
+#btn-save-cur-preset {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pen-preset-chip {
@@ -2598,12 +2713,13 @@ body.dark-ui.high-contrast {
 
 /* Gece Göz Koruma Görünümü (Kağıt & Mürekkep Tersleme — Fotoğraflar ve PDF Çıktısı Doğal Kalır) */
 .canvas-viewport.night-paper-mode {
-  background: #0F1117;
+  background: #0B0C10;
 }
 
 .canvas-viewport.night-paper-mode .page-stage-wrapper {
   filter: invert(0.90) hue-rotate(180deg);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  box-shadow: none;
+  outline: 1px solid rgba(0, 0, 0, 0.18);
 }
 
 .canvas-viewport.night-paper-mode .canvas-image-item:not(.math-formula-item) img {
@@ -2612,6 +2728,8 @@ body.dark-ui.high-contrast {
 
 .canvas-viewport.night-paper-mode .page-bookmark-corner,
 .canvas-viewport.night-paper-mode .img-mini-bar,
+.canvas-viewport.night-paper-mode .smart-table-bar,
+.canvas-viewport.night-paper-mode .lasso-action-pill,
 .canvas-viewport.night-paper-mode .item-delete-handle,
 .canvas-viewport.night-paper-mode .item-resize-handle {
   filter: invert(1) hue-rotate(180deg);
@@ -2619,4 +2737,53 @@ body.dark-ui.high-contrast {
 
 #zoom-window-dock.night-paper-mode #zoom-canvas {
   filter: invert(0.90) hue-rotate(180deg);
+}
+
+/* iPad Portrait & Dar Ekranlar: 2 Satırlı Sıfır-Taşmalı Araç Çubuğu (En sonda — kesin kaskad önceliği) */
+@media (max-width: 1080px) {
+  .gn-layer-toolbar {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+    gap: 4px 6px;
+    overflow-x: visible;
+  }
+
+  .tb-group-left {
+    padding-right: 6px;
+  }
+
+  .tb-group-center {
+    gap: 2px;
+    margin: 0 auto;
+    flex-wrap: nowrap;
+  }
+
+  .tb-icon-btn,
+  .tb-tool-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .tb-icon-btn svg,
+  .tb-tool-btn svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .tb-group-right {
+    flex: 1 0 100%;
+    border-left: none;
+    border-top: 0.5px solid var(--hig-separator);
+    padding: 4px 2px 1px;
+    min-width: 0;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .favorite-pen-case {
+    top: calc(164px + var(--safe-top));
+  }
 }

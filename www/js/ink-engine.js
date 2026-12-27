@@ -116,12 +116,12 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
   const baseSize = stroke.size || 1.7;
   const penType = stroke.penType || 'fountain';
 
-  // 1b. DASHED / DOTTED PEN MODES: Smooth crisp dashed or dotted curve strokes
+  // 1b. DASHED / DOTTED PEN MODES: Smooth crisp dashed or dotted curve strokes (retaining pencil softness)
   if (stroke.lineStyle === 'dashed' || stroke.lineStyle === 'dotted') {
-    ctx.globalAlpha = 0.98 * playbackFactor;
+    ctx.globalAlpha = (penType === 'pencil' ? 0.68 : 0.98) * playbackFactor;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
-    ctx.lineWidth = baseSize;
+    ctx.lineWidth = penType === 'brush' ? baseSize * 1.15 : baseSize;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.setLineDash(getLineDashPattern(stroke.lineStyle, baseSize));
@@ -267,26 +267,60 @@ export function drawStroke(ctx, stroke, highlightTimeMs = null) {
     return;
   }
 
-  // 5. GRAPHITE PENCIL (Kurşun Kalem): Paper-tooth micro-grain stipple texture + tilt shading
+  // 5. GRAPHITE PENCIL (Kurşun Kalem): Continuous soft graphite core + authentic fine paper-tooth micro-grain (zero beaded discs!)
   if (penType === 'pencil') {
-    const baseAlpha = 0.56 * playbackFactor;
+    ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
 
+    // 5a. Continuous soft graphite under-layer so thick/fast strokes never look beaded or caterpillar-like
+    ctx.save();
+    ctx.globalAlpha = 0.34 * playbackFactor;
+    ctx.lineWidth = Math.max(0.5, baseSize * 0.9);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, Math.max(0.3, baseSize * 0.45), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+        const my = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 5b. Deterministic fine paper-tooth micro-grain speckles across the pencil width
+    const grainAlpha = 0.48 * playbackFactor;
     renderVariableWidthSpline(
       ctx,
       pts,
       (p0, p1) => {
         const pressure = p1.p ?? 0.5;
         const tilt = Math.max(0, Math.min(1, p1.tilt || 0));
-        return Math.max(0.2, baseSize * (0.78 + pressure * 0.62) * (1 + 1.45 * tilt ** 2));
+        return Math.max(0.35, baseSize * (0.76 + pressure * 0.54) * (1 + 1.35 * tilt ** 2));
       },
       (c, x, y, r) => {
-        const n1 = hash2d(Math.round(x * 2), Math.round(y * 2));
-        if (n1 < 0.18) return;
-        c.globalAlpha = baseAlpha * (0.45 + n1 * 0.55);
-        c.beginPath();
-        c.arc(x + (n1 - 0.5) * r * 0.55, y + (hash2d(y, x) - 0.5) * r * 0.55, r * 0.72, 0, Math.PI * 2);
-        c.fill();
+        const grains = Math.max(2, Math.min(7, Math.ceil(r * 1.15)));
+        const dotR = Math.max(0.32, Math.min(0.95, 0.35 + r * 0.08));
+        for (let g = 0; g < grains; g++) {
+          const sx = Math.round(x * 3) + g * 17.3;
+          const sy = Math.round(y * 3) + g * 31.7;
+          const n1 = hash2d(sx, sy);
+          if (n1 < 0.22) continue;
+          const n2 = hash2d(sy + 7.1, sx + 3.9);
+          const angle = n1 * Math.PI * 2;
+          const dist = Math.sqrt(n2) * r * 0.92;
+          c.globalAlpha = grainAlpha * (0.35 + n1 * 0.65);
+          c.beginPath();
+          c.arc(x + Math.cos(angle) * dist, y + Math.sin(angle) * dist, dotR, 0, Math.PI * 2);
+          c.fill();
+        }
       }
     );
 

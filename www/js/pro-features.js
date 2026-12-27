@@ -90,9 +90,9 @@ function todayDateKey() {
 }
 
 function formatShortDuration(sec) {
-  const s = Math.max(0, Math.round(sec || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
+  const totalMin = Math.max(0, Math.round((sec || 0) / 60));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
   if (h > 0) return `${h} sa ${m} dk`;
   return `${m} dk`;
 }
@@ -1332,6 +1332,9 @@ export function installProFeatures(app) {
 
   function createEmptyTableModel(rows, cols, themeIdx = 0) {
     const theme = TABLE_THEMES[themeIdx] || TABLE_THEMES[0];
+    const page = app.getPage(app.currentPageIndex);
+    const existingCount = (page?.tables?.length || 0) + (page?.texts?.length || 0);
+    const offset = Math.min(260, existingCount * 36);
     const cells = [];
     for (let r = 0; r < rows; r++) {
       const row = [];
@@ -1342,8 +1345,8 @@ export function installProFeatures(app) {
     }
     return {
       id: uid('tbl'),
-      x: 90,
-      y: 160,
+      x: 80 + (offset % 120),
+      y: 160 + offset,
       w: Math.min(580, Math.max(280, cols * 125)),
       rowH: 34,
       rows,
@@ -1352,7 +1355,7 @@ export function installProFeatures(app) {
       themeIdx,
       headerBg: theme.headerBg,
       borderColor: theme.borderColor,
-      layerId: app.getPage(app.currentPageIndex)?.activeLayerId || 'layer-default',
+      layerId: page?.activeLayerId || 'layer-default',
       cells
     };
   }
@@ -1442,6 +1445,7 @@ export function installProFeatures(app) {
           <button data-tb-act="add-row">＋Satır</button>
           <button data-tb-act="del-row">－Satır</button>
           <button data-tb-act="add-col">＋Sütun</button>
+          <button data-tb-act="del-col">－Sütun</button>
           <button data-tb-act="theme">🎨</button>
           <button data-tb-act="delete" style="color:#FF6961;">✕</button>
         `;
@@ -1480,6 +1484,10 @@ export function installProFeatures(app) {
               tb.cols++;
               tb.w = Math.min(680, (tb.w || 420) + 90);
               tb.cells.forEach((r, rIdx) => r.push({ text: rIdx === 0 ? `Başlık ${tb.cols}` : '', align: 'left' }));
+            } else if (act === 'del-col' && tb.cols > 2) {
+              tb.cols--;
+              tb.w = Math.max(220, (tb.w || 420) - 85);
+              tb.cells.forEach((r) => r.pop());
             } else if (act === 'theme') {
               tb.themeIdx = ((tb.themeIdx || 0) + 1) % TABLE_THEMES.length;
               const th = TABLE_THEMES[tb.themeIdx];
